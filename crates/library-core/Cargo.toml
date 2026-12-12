@@ -1,0 +1,23 @@
+[package]
+name = "library-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Library database, format detection and metadata extraction for the ebook app"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+sha2 = "0.10"
+walkdir = "2"
+lopdf = { version = "0.36", default-features = false }
+mobi = "0.8"
+time = { version = "0.3", features = ["formatting"] }
+
+[dev-dependencies]
+tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }

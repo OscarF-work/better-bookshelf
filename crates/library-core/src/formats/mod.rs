@@ -1,0 +1,223 @@
+//! Format detection and per-format metadata extraction.
+
+mod comic;
+mod epub;
+mod fb2;
+mod mobi;
+mod pdf;
+pub(crate) mod xml;
+
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::model::BookMetadata;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Epub,
+    Pdf,
+    Mobi,
+    Azw3,
+    Fb2,
+    Fbz,
+    Cbz,
+    Cbr,
+    Txt,
+}
+
+impl Format {
+    pub const ALL: [Format; 9] = [
+        Format::Epub,
+        Format::Pdf,
+        Format::Mobi,
+        Format::Azw3,
+        Format::Fb2,
+        Format::Fbz,
+        Format::Cbz,
+        Format::Cbr,
+        Format::Txt,
+    ];
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Epub => "epub",
+            Format::Pdf => "pdf",
+            Format::Mobi => "mobi",
+            Format::Azw3 => "azw3",
+            Format::Fb2 => "fb2",
+            Format::Fbz => "fbz",
+            Format::Cbz => "cbz",
+            Format::Cbr => "cbr",
+            Format::Txt => "txt",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        self.extension()
+    }
+
+    pub fn parse(s: &str) -> Option<Format> {
+        Format::ALL
+            .into_iter()
+            .find(|f| f.as_str().eq_ignore_ascii_case(s))
+    }
+
+    /// Extensions accepted by the import dialog.
+    pub fn import_extensions() -> Vec<&'static str> {
+        let mut v: Vec<_> = Format::ALL.iter().map(|f| f.extension()).collect();
+        v.extend(["azw", "prc", "fb2.zip", "text"]);
+        v
+    }
+}
+
+/// Work out a file's format from its name and, where ambiguous, its magic bytes.
+pub fn detect_format(path: &Path) -> Result<Format> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let by_ext = if name.ends_with(".fb2.zip") {
+        Some(Format::Fbz)
+    } else {
+        match path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("epub") => Some(Format::Epub),
+            Some("pdf") => Some(Format::Pdf),
+            Some("mobi") | Some("prc") => Some(Format::Mobi),
+            Some("azw3") | Some("azw") => Some(Format::Azw3),
+            Some("fb2") => Some(Format::Fb2),
+            Some("fbz") => Some(Format::Fbz),
+            Some("cbz") => Some(Format::Cbz),
+            Some("cbr") => Some(Format::Cbr),
+            Some("txt") | Some("text") => Some(Format::Txt),
+            _ => None,
+        }
+    };
+    if let Some(f) = by_ext {
+        return Ok(f);
+    }
+    sniff(path)?.ok_or_else(|| Error::Unsupported(path.to_path_buf()))
+}
+
+fn sniff(path: &Path) -> Result<Option<Format>> {
+    let mut head = [0u8; 68];
+    let n = File::open(path)?.read(&mut head)?;
+    let head = &head[..n];
+    if head.starts_with(b"%PDF") {
+        return Ok(Some(Format::Pdf));
+    }
+    if head.len() >= 68 && (&head[60..68] == b"BOOKMOBI" || &head[60..68] == b"TEXtREAd") {
+        return Ok(Some(Format::Mobi));
+    }
+    if head.starts_with(b"Rar!") {
+        return Ok(Some(Format::Cbr));
+    }
+    if head.starts_with(b"PK\x03\x04") {
+        if head.len() >= 58 && &head[30..58] == b"mimetypeapplication/epub+zip" {
+            return Ok(Some(Format::Epub));
+        }
+        return Ok(Some(Format::Cbz));
+    }
+    Ok(None)
+}
+
+/// Extract whatever metadata the file offers. Never fails on missing
+/// fields; the title falls back to the file name.
+pub fn extract_metadata(path: &Path, format: Format) -> Result<BookMetadata> {
+    let mut meta = match format {
+        Format::Epub => epub::metadata(path)?,
+        Format::Fb2 => fb2::metadata_from_bytes(&std::fs::read(path)?)?,
+        Format::Fbz => fb2::metadata_from_zip(path)?,
+        Format::Cbz => comic::metadata(path)?,
+        Format::Pdf => pdf::metadata(path).unwrap_or_default(),
+        Format::Mobi | Format::Azw3 => mobi::metadata(path).unwrap_or_default(),
+        Format::Cbr | Format::Txt => BookMetadata::default(),
+    };
+    if meta.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
+        meta.title = Some(title_from_filename(path));
+    }
+    meta.authors.retain(|a| !a.trim().is_empty());
+    meta.authors.dedup();
+    Ok(meta)
+}
+
+/// "Some_Book-Title.v2.epub" -> "Some Book-Title.v2"
+pub fn title_from_filename(path: &Path) -> String {
+    let stem = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let stem = stem
+        .strip_suffix(".fb2.zip")
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            Path::new(&stem)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or(stem.clone())
+        });
+    xml::collapse_ws(&stem.replace('_', " "))
+}
+
+pub(crate) fn image_ext(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    [
+        ("jpg", "jpg"),
+        ("jpeg", "jpg"),
+        ("png", "png"),
+        ("gif", "gif"),
+        ("webp", "webp"),
+        ("avif", "avif"),
+    ]
+    .into_iter()
+    .find(|(e, _)| lower.ends_with(&format!(".{e}")))
+    .map(|(_, out)| out)
+}
+
+pub(crate) fn ext_from_mime(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        _ => "jpg",
+    }
+}
+
+/// Guess an image extension from magic bytes.
+pub(crate) fn sniff_image(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
+        "png"
+    } else if bytes.starts_with(b"GIF8") {
+        "gif"
+    } else if bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        "jpg"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filename_titles() {
+        assert_eq!(title_from_filename(Path::new("/a/My_Book.epub")), "My Book");
+        assert_eq!(title_from_filename(Path::new("x.fb2.zip")), "x");
+    }
+
+    #[test]
+    fn detects_by_extension() {
+        assert_eq!(detect_format(Path::new("a.AZW3")).unwrap(), Format::Azw3);
+        assert_eq!(detect_format(Path::new("a.fb2.zip")).unwrap(), Format::Fbz);
+    }
+}

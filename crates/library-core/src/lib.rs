@@ -1,0 +1,14 @@
+//! Core of the ebook library: format detection, metadata extraction,
+//! the SQLite-backed library database and book import.
+
+pub mod db;
+pub mod error;
+pub mod formats;
+pub mod import;
+pub mod model;
+pub mod sources;
+
+pub use db::Library;
+pub use error::{Error, Result};
+pub use formats::{detect_format, extract_metadata, Format};
+pub use model::{Book, BookMetadata, ReadingProgress};
