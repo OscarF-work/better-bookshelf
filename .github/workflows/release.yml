@@ -97,22 +97,23 @@ jobs:
       - run: npm ci
       # The in-app updater only installs bundles signed with this key (its
       # public half is in tauri.conf.json), so a release can't go out without it.
-      - name: Check the updater signing key is set
-        shell: bash
+      # Checks the key before the long build, tidies up paste mistakes, and
+      # points TAURI_SIGNING_PRIVATE_KEY at an owner-only file for the build.
+      - name: Check the updater signing key
         env:
-          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
-        run: |
-          if [ "$HAS_KEY" != true ]; then
-            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY repository secret (see README, Releases)."; exit 1
-          fi
+          UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: node scripts/updater-key.mjs
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         id: tauri
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           # Adds the signed update bundles (and their .sig files) to the build.
           args: ${{ matrix.args }} --config src-tauri/tauri.updater.conf.json
+      - name: Remove the updater signing key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/updater.key"
       - name: Collect installers
         shell: bash
         env:
