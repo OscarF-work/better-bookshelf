@@ -70,7 +70,7 @@ MIT. The foliate-js reader engine is MIT licensed by John Factotum.
 
 `.github/workflows/release.yml` builds installers and attaches them to a draft GitHub release:
 Windows `.exe` (NSIS) and `.msi`, macOS universal `.dmg`, Linux `.AppImage`, `.deb` and `.rpm`, and an Android `.apk`.
-It runs when you push a tag like `v0.1.0` or start it from the Actions tab.
+It runs when you push to the `release` branch (`git push origin main:release`), push a tag like `v0.1.0`, or start it from the Actions tab.
 
 Android signing: add repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and
 `ANDROID_KEY_ALIAS`. Without them the APK is signed with a throwaway key, so each new build has to be

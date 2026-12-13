@@ -1,10 +1,12 @@
 name: Release
 
 # Builds installers for every platform and attaches them to a draft GitHub
-# release. Run it from the Actions tab ("Run workflow") or push a tag like v0.1.0.
+# release named after the version in src-tauri/tauri.conf.json. Run it from the
+# Actions tab ("Run workflow"), push to the `release` branch, or push a tag like v0.1.0.
 on:
   workflow_dispatch:
   push:
+    branches: [release]
     tags: ["v*"]
 
 permissions:
