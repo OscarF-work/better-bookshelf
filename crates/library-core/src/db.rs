@@ -7,9 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::formats::Format;
-use crate::model::{Book, BookMetadata, ReadingProgress};
-
-const SCHEMA_VERSION: i64 = 1;
+use crate::model::{Annotation, AnnotationInput, Book, BookMetadata, ReadingProgress};
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE books (
@@ -42,6 +40,26 @@ CREATE TABLE book_tags (
 CREATE INDEX idx_books_sort_title ON books(sort_title);
 CREATE INDEX idx_books_sort_author ON books(sort_author);
 CREATE INDEX idx_books_last_opened ON books(last_opened_at);
+"#;
+
+/// Highlights, notes and bookmarks. `location` is an EPUB CFI (opaque to the
+/// core); rows go with their book.
+const MIGRATION_2: &str = r#"
+CREATE TABLE annotations (
+    id          INTEGER PRIMARY KEY,
+    book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN ('highlight', 'bookmark')),
+    location    TEXT NOT NULL,
+    color       TEXT,
+    style       TEXT,
+    text        TEXT NOT NULL DEFAULT '',
+    note        TEXT NOT NULL DEFAULT '',
+    chapter     TEXT NOT NULL DEFAULT '',
+    fraction    REAL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX idx_annotations_book ON annotations(book_id);
 "#;
 
 /// Authors are stored as one text column, separated by this character.
@@ -174,11 +192,14 @@ impl Library {
         let version: i64 = self
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version < 1 {
-            // One transaction, so a crash mid-migration cannot leave half a schema.
-            self.conn.execute_batch(&format!(
-                "BEGIN; {MIGRATION_1} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-            ))?;
+        // Each step is one transaction, so a crash mid-migration cannot leave
+        // half a schema.
+        for (target, sql) in [(1, MIGRATION_1), (2, MIGRATION_2)] {
+            if version < target {
+                self.conn.execute_batch(&format!(
+                    "BEGIN; {sql} PRAGMA user_version = {target}; COMMIT;"
+                ))?;
+            }
         }
         Ok(())
     }
@@ -419,6 +440,68 @@ impl Library {
         Ok(())
     }
 
+    pub fn annotations(&self, book_id: i64) -> Result<Vec<Annotation>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, book_id, kind, location, color, style, text, note, chapter, fraction, created_at, updated_at
+             FROM annotations WHERE book_id = ?1 ORDER BY fraction IS NULL, fraction, id",
+        )?;
+        let v = stmt
+            .query_map([book_id], row_to_annotation)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(v)
+    }
+
+    /// Add an annotation (`id` None) or update one of this book's annotations.
+    pub fn save_annotation(&self, book_id: i64, a: &AnnotationInput) -> Result<Annotation> {
+        if !matches!(a.kind.as_str(), "highlight" | "bookmark") {
+            return Err(Error::Invalid(format!(
+                "unknown annotation kind {:?}",
+                a.kind
+            )));
+        }
+        if a.location.trim().is_empty() {
+            return Err(Error::Invalid("an annotation needs a location".into()));
+        }
+        let t = now();
+        let fraction = a.fraction.map(|f| f.clamp(0.0, 1.0));
+        let id = match a.id {
+            None => {
+                self.get_book(book_id)?;
+                self.conn.execute(
+                    "INSERT INTO annotations (book_id, kind, location, color, style, text, note, chapter, fraction, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+                    params![book_id, a.kind, a.location, a.color, a.style, a.text, a.note, a.chapter, fraction, t],
+                )?;
+                self.conn.last_insert_rowid()
+            }
+            Some(id) => {
+                let n = self.conn.execute(
+                    "UPDATE annotations SET kind = ?1, location = ?2, color = ?3, style = ?4, text = ?5, note = ?6,
+                     chapter = ?7, fraction = ?8, updated_at = ?9 WHERE id = ?10 AND book_id = ?11",
+                    params![a.kind, a.location, a.color, a.style, a.text, a.note, a.chapter, fraction, t, id, book_id],
+                )?;
+                if n == 0 {
+                    return Err(Error::Invalid(format!("annotation {id} not found")));
+                }
+                id
+            }
+        };
+        Ok(self.conn.query_row(
+            "SELECT id, book_id, kind, location, color, style, text, note, chapter, fraction, created_at, updated_at
+             FROM annotations WHERE id = ?1",
+            [id],
+            row_to_annotation,
+        )?)
+    }
+
+    pub fn delete_annotation(&self, book_id: i64, id: i64) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM annotations WHERE id = ?1 AND book_id = ?2",
+            params![id, book_id],
+        )?;
+        Ok(())
+    }
+
     pub fn all_tags(&self) -> Result<Vec<(String, i64)>> {
         let mut stmt = self
             .conn
@@ -479,6 +562,23 @@ fn split(s: String) -> Vec<String> {
     } else {
         s.split(SEP).map(str::to_string).collect()
     }
+}
+
+fn row_to_annotation(r: &Row) -> rusqlite::Result<Annotation> {
+    Ok(Annotation {
+        id: r.get(0)?,
+        book_id: r.get(1)?,
+        kind: r.get(2)?,
+        location: r.get(3)?,
+        color: r.get(4)?,
+        style: r.get(5)?,
+        text: r.get(6)?,
+        note: r.get(7)?,
+        chapter: r.get(8)?,
+        fraction: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+    })
 }
 
 fn row_to_book(r: &Row) -> rusqlite::Result<Book> {
@@ -550,6 +650,103 @@ mod tests {
         let b = lib.update_metadata(book.id, &patch).unwrap();
         assert_eq!(b.series_index, None);
         assert_eq!(b.series.as_deref(), Some("S"));
+    }
+
+    #[test]
+    fn annotations_round_trip_and_cascade() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(tmp.path()).unwrap();
+        let meta = BookMetadata {
+            title: Some("T".into()),
+            ..Default::default()
+        };
+        let book = lib
+            .insert_book(&meta, Format::Epub, Path::new("/x/t.epub"), "h", 1)
+            .unwrap();
+        let input = AnnotationInput {
+            kind: "highlight".into(),
+            location: "epubcfi(/6/4!/4/2,/1:0,/1:5)".into(),
+            color: Some("yellow".into()),
+            text: "Hello".into(),
+            fraction: Some(0.5),
+            ..Default::default()
+        };
+        let a = lib.save_annotation(book.id, &input).unwrap();
+        assert_eq!(a.text, "Hello");
+        let b = lib
+            .save_annotation(
+                book.id,
+                &AnnotationInput {
+                    kind: "bookmark".into(),
+                    location: "epubcfi(/6/2!/4/2)".into(),
+                    fraction: Some(0.1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        // Sorted by position in the book.
+        let list = lib.annotations(book.id).unwrap();
+        assert_eq!(list.iter().map(|x| x.id).collect::<Vec<_>>(), [b.id, a.id]);
+
+        let edited = lib
+            .save_annotation(
+                book.id,
+                &AnnotationInput {
+                    id: Some(a.id),
+                    note: "A note".into(),
+                    ..input.clone()
+                },
+            )
+            .unwrap();
+        assert_eq!(edited.note, "A note");
+        assert_eq!(edited.created_at, a.created_at);
+        // Another book's id can't edit it.
+        assert!(lib
+            .save_annotation(
+                book.id + 1,
+                &AnnotationInput {
+                    id: Some(a.id),
+                    ..input.clone()
+                }
+            )
+            .is_err());
+        assert!(lib
+            .save_annotation(
+                book.id,
+                &AnnotationInput {
+                    kind: "x".into(),
+                    ..input.clone()
+                }
+            )
+            .is_err());
+
+        lib.delete_annotation(book.id, b.id).unwrap();
+        assert_eq!(lib.annotations(book.id).unwrap().len(), 1);
+        lib.conn
+            .execute("DELETE FROM books WHERE id = ?1", [book.id])
+            .unwrap();
+        let left: i64 = lib
+            .conn
+            .query_row("SELECT COUNT(*) FROM annotations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn migrates_version_1_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(tmp.path().join("library.db")).unwrap();
+            conn.execute_batch(&format!("{MIGRATION_1} PRAGMA user_version = 1;"))
+                .unwrap();
+        }
+        let lib = Library::open(tmp.path()).unwrap();
+        let v: i64 = lib
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 2);
+        assert!(lib.annotations(1).unwrap().is_empty());
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use library_core::db::{BookQuery, MetadataPatch};
 use library_core::import::{import_file, scan_folder, ImportOutcome};
 use library_core::sources::{Feed, SourceInfo, SourceRegistry};
-use library_core::{Book, Library, ReadingProgress};
+use library_core::{Annotation, AnnotationInput, Book, Library, ReadingProgress};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -92,6 +92,71 @@ fn mark_opened(state: State<AppState>, id: i64) -> CmdResult<()> {
 #[tauri::command]
 fn all_tags(state: State<AppState>) -> CmdResult<Vec<(String, i64)>> {
     lock(&state)?.all_tags().map_err(err)
+}
+
+#[tauri::command]
+fn annotations_list(state: State<AppState>, book_id: i64) -> CmdResult<Vec<Annotation>> {
+    lock(&state)?.annotations(book_id).map_err(err)
+}
+
+#[tauri::command]
+fn annotation_save(
+    state: State<AppState>,
+    book_id: i64,
+    annotation: AnnotationInput,
+) -> CmdResult<Annotation> {
+    lock(&state)?
+        .save_annotation(book_id, &annotation)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn annotation_delete(state: State<AppState>, book_id: i64, id: i64) -> CmdResult<()> {
+    lock(&state)?.delete_annotation(book_id, id).map_err(err)
+}
+
+/// Write the reader's Markdown export of a book's annotations. Only `.md`
+/// and `.txt` files, so this can't be used to drop other kinds of file.
+#[tauri::command]
+fn export_text(path: String, contents: String) -> CmdResult<()> {
+    let p = PathBuf::from(&path);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    if !matches!(ext.as_deref(), Some("md" | "markdown" | "txt")) {
+        return Err("exports can only be saved as .md or .txt files".into());
+    }
+    std::fs::write(&p, contents).map_err(err)
+}
+
+#[tauri::command]
+async fn lookup(query: String, lang: Option<String>) -> CmdResult<library_core::lookup::Lookup> {
+    tauri::async_runtime::spawn_blocking(move || {
+        library_core::lookup::lookup(&query, lang.as_deref()).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Open a Wikipedia or Wiktionary page from a lookup in the browser. Nothing
+/// else: the reader shows book content, which must not open arbitrary links.
+#[tauri::command]
+fn open_reference_page(app: AppHandle, url: String) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let u = tauri::Url::parse(&url).map_err(err)?;
+    let host = u.host_str().unwrap_or_default();
+    let ok = u.scheme() == "https"
+        && (host == "en.wiktionary.org"
+            || (host.ends_with(".wikipedia.org")
+                && host.split('.').count() == 3
+                && host.split('.').next().is_some_and(|l| {
+                    (2..=3).contains(&l.len()) && l.chars().all(|c| c.is_ascii_lowercase())
+                })));
+    if !ok {
+        return Err("only Wikipedia and Wiktionary pages can be opened from here".into());
+    }
+    app.opener().open_url(u.as_str(), None::<&str>).map_err(err)
 }
 
 /// Return (and clear) the book the app was launched to open, if any.
@@ -416,6 +481,7 @@ pub fn run() {
     updates::init(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let root = app.path().app_data_dir()?.join("Library");
             let library = Library::open(&root)?;
@@ -455,6 +521,12 @@ pub fn run() {
             source_download,
             source_thumbnail,
             take_pending_open,
+            annotations_list,
+            annotation_save,
+            annotation_delete,
+            export_text,
+            lookup,
+            open_reference_page,
             updates::update_check,
             updates::update_install,
         ])

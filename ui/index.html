@@ -81,23 +81,51 @@
   <!-- Reader view -->
   <div id="reader-view" class="view" hidden>
     <header id="reader-bar" class="reader-chrome">
-      <button id="reader-back" class="icon-btn" aria-label="Back to library"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"/></svg></button>
-      <button id="reader-toc-btn" class="icon-btn" aria-label="Contents"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h8"/></svg></button>
+      <button id="reader-back" class="icon-btn" aria-label="Back to library" title="Library (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"/></svg></button>
+      <button id="reader-toc-btn" class="icon-btn" aria-label="Contents" title="Contents (T)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h8"/></svg></button>
+      <button id="reader-notes-btn" class="icon-btn" aria-label="Highlights and bookmarks" title="Highlights and bookmarks (N)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h8M4 8.5h6M4 12.5h4"/><path d="m11 15.5 5.2-5.2a1.4 1.4 0 0 0-2-2L9 13.5l-.5 2.5z"/></svg></button>
       <div id="reader-title"></div>
-      <button id="reader-search-btn" class="icon-btn" aria-label="Search in book"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 14a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM12.5 12.5 17 17"/></svg></button>
-      <button id="reader-settings-btn" class="icon-btn" aria-label="Appearance">Aa</button>
+      <button id="reader-tts-btn" class="icon-btn" aria-label="Read aloud" title="Read aloud (R)" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 8h3l4-3.5v11l-4-3.5h-3z"/><path d="M13.5 7.2a4 4 0 0 1 0 5.6M15.6 5a7 7 0 0 1 0 10"/></svg></button>
+      <button id="reader-bookmark-btn" class="icon-btn" aria-label="Bookmark this page" aria-pressed="false" title="Bookmark this page (B)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3h8v14l-4-3-4 3z"/></svg></button>
+      <button id="reader-search-btn" class="icon-btn" aria-label="Search in book" title="Search (/)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 14a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM12.5 12.5 17 17"/></svg></button>
+      <button id="reader-settings-btn" class="icon-btn" aria-label="Appearance" title="Appearance">Aa</button>
+      <button id="reader-help-btn" class="icon-btn only-wide" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
     </header>
 
     <div id="reader-stage">
       <div id="reader-container"></div>
       <button class="page-zone left" id="zone-prev" aria-label="Previous page"></button>
       <button class="page-zone right" id="zone-next" aria-label="Next page"></button>
+      <div id="page-ribbon" hidden aria-hidden="true"></div>
+      <button id="back-chip" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5 4 9l4 4"/><path d="M4.5 9H12a4 4 0 0 1 0 8h-1"/></svg> <span>Back</span></button>
+      <div id="sel-pop" class="pop" role="toolbar" aria-label="Selection" hidden></div>
+      <div id="footnote-pop" class="pop" role="dialog" aria-label="Footnote" hidden>
+        <div class="fn-head"><span id="fn-type">Note</span><button id="fn-go" class="link">Go to note</button><button id="fn-close" class="icon-btn" aria-label="Close">✕</button></div>
+        <div id="fn-body"></div>
+      </div>
+      <div id="tts-bar" class="pop" role="toolbar" aria-label="Read aloud" hidden>
+        <button id="tts-prev" class="icon-btn" aria-label="Previous paragraph"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4v12M15 4l-7 6 7 6z"/></svg></button>
+        <button id="tts-play" class="icon-btn" aria-label="Pause"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="pause" d="M7 4v12M13 4v12"/><path class="play" d="M6 4l10 6-10 6z"/></svg></button>
+        <button id="tts-next" class="icon-btn" aria-label="Next paragraph"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15 4v12M5 4l7 6-7 6z"/></svg></button>
+        <select id="tts-rate" aria-label="Speed">
+          <option value="0.8">0.8×</option><option value="1" selected>1×</option><option value="1.2">1.2×</option>
+          <option value="1.4">1.4×</option><option value="1.7">1.7×</option><option value="2">2×</option>
+        </select>
+        <select id="tts-sleep" aria-label="Sleep timer">
+          <option value="0">No timer</option><option value="15">Stop in 15 min</option><option value="30">Stop in 30 min</option>
+          <option value="60">Stop in 1 hour</option><option value="chapter">Stop at end of chapter</option>
+        </select>
+        <button id="tts-stop" class="icon-btn" aria-label="Stop reading aloud">✕</button>
+      </div>
     </div>
 
     <footer id="reader-footer" class="reader-chrome">
       <span id="reader-chapter"></span>
-      <input id="reader-progress" type="range" min="0" max="1" step="any" value="0" />
-      <span id="reader-percent">0%</span>
+      <div id="progress-wrap">
+        <div id="progress-ticks" aria-hidden="true"></div>
+        <input id="reader-progress" type="range" min="0" max="1" step="any" value="0" aria-label="Position in book" />
+      </div>
+      <button id="reader-info" title="Tap to change what this shows">0%</button>
     </footer>
 
     <aside id="toc-panel" class="panel left" hidden>
@@ -105,35 +133,55 @@
       <nav id="toc"></nav>
     </aside>
 
+    <aside id="notes-panel" class="panel left" hidden>
+      <div class="panel-head">
+        <h3>Highlights and bookmarks</h3>
+        <button id="notes-export" class="small-btn">Export</button>
+      </div>
+      <div id="notes-list"></div>
+    </aside>
+
     <aside id="search-panel" class="panel right" hidden>
       <input id="reader-search" type="search" placeholder="Search in book" />
       <div id="search-results"></div>
     </aside>
 
+    <aside id="lookup-panel" class="panel right" hidden>
+      <div class="panel-head"><h3 id="lookup-word">Look up</h3></div>
+      <div id="lookup-body"></div>
+    </aside>
+
     <aside id="settings-panel" class="panel right" hidden>
       <h3>Appearance</h3>
-      <label>Theme
-        <div class="seg" id="theme-seg">
-          <button data-theme="light">Light</button>
-          <button data-theme="sepia">Sepia</button>
-          <button data-theme="dark">Dark</button>
-          <button data-theme="black">Black</button>
-        </div>
-      </label>
+      <div class="set-label">Theme</div>
+      <div id="theme-grid" role="radiogroup" aria-label="Theme"></div>
+      <div id="custom-colors" hidden>
+        <label class="row">Background <input id="set-custom-bg" type="color" /></label>
+        <label class="row">Text <input id="set-custom-fg" type="color" /></label>
+        <p id="custom-contrast" class="small"></p>
+      </div>
+      <label class="row"><input id="set-auto" type="checkbox" /> Match system light and dark</label>
+      <div id="auto-themes" hidden>
+        <label>Day theme <select id="set-day-theme"></select></label>
+        <label>Night theme <select id="set-night-theme"></select></label>
+      </div>
       <label>Font
-        <select id="set-font">
-          <option value="">Publisher default</option>
-          <option value="Georgia, 'Iowan Old Style', 'Palatino Linotype', serif">Serif</option>
-          <option value="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">Sans</option>
-          <option value="'Atkinson Hyperlegible', Verdana, sans-serif">Legible</option>
-          <option value="ui-monospace, 'Cascadia Code', Menlo, monospace">Mono</option>
-        </select>
+        <select id="set-font"></select>
       </label>
       <label>Size <span id="size-val"></span>
         <input id="set-size" type="range" min="12" max="32" step="1" />
       </label>
       <label>Line spacing <span id="lh-val"></span>
         <input id="set-lh" type="range" min="1.1" max="2.2" step="0.05" />
+      </label>
+      <label>Paragraph spacing <span id="para-val"></span>
+        <input id="set-para" type="range" min="0" max="1.5" step="0.1" />
+      </label>
+      <label>Letter spacing <span id="letter-val"></span>
+        <input id="set-letter" type="range" min="0" max="0.12" step="0.01" />
+      </label>
+      <label>Word spacing <span id="word-val"></span>
+        <input id="set-word" type="range" min="0" max="0.5" step="0.05" />
       </label>
       <label>Page width <span id="width-val"></span>
         <input id="set-width" type="range" min="480" max="1200" step="20" />
@@ -143,9 +191,44 @@
       </label>
       <label class="row"><input id="set-justify" type="checkbox" /> Justify text</label>
       <label class="row"><input id="set-hyphen" type="checkbox" /> Hyphenation</label>
+      <label class="row"><input id="set-bolder" type="checkbox" /> Bolder text</label>
       <label class="row"><input id="set-scrolled" type="checkbox" /> Scroll instead of pages</label>
       <label class="row"><input id="set-spread" type="checkbox" /> Two pages on wide screens</label>
+      <button id="set-reset" class="link">Reset appearance</button>
     </aside>
+
+    <div id="note-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="note-title" hidden>
+      <div class="modal-card">
+        <h3 id="note-title">Note</h3>
+        <blockquote id="note-quote"></blockquote>
+        <textarea id="note-text" rows="5" placeholder="Write a note"></textarea>
+        <div class="modal-actions">
+          <button id="note-cancel">Cancel</button>
+          <button id="note-save" class="primary">Save note</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="help-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
+      <div class="modal-card">
+        <h3 id="help-title">Keyboard shortcuts</h3>
+        <dl class="keys">
+          <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>Space</kbd></dt><dd>Turn the page</dd>
+          <dt><kbd>Alt</kbd> + <kbd>←</kbd></dt><dd>Back to where you were</dd>
+          <dt><kbd>T</kbd></dt><dd>Contents</dd>
+          <dt><kbd>N</kbd></dt><dd>Highlights and bookmarks</dd>
+          <dt><kbd>B</kbd> or <kbd>Ctrl</kbd> + <kbd>B</kbd></dt><dd>Bookmark this page</dd>
+          <dt><kbd>/</kbd> or <kbd>Ctrl</kbd> + <kbd>F</kbd></dt><dd>Search in book</dd>
+          <dt><kbd>R</kbd></dt><dd>Read aloud, pause and resume</dd>
+          <dt><kbd>I</kbd></dt><dd>Hide or show the bars</dd>
+          <dt><kbd>F11</kbd> or <kbd>F</kbd></dt><dd>Full screen</dd>
+          <dt><kbd>?</kbd></dt><dd>This list</dd>
+          <dt><kbd>Esc</kbd></dt><dd>Close a panel, or go back to the library</dd>
+        </dl>
+        <p class="small muted">Select text to highlight it, add a note, copy it or look it up. Click or tap the middle of the page to hide the bars.</p>
+        <div class="modal-actions"><button id="help-close" class="primary">Done</button></div>
+      </div>
+    </div>
   </div>
 
   <div id="toast" hidden></div>

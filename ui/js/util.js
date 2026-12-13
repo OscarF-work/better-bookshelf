@@ -18,12 +18,19 @@ export function h(tag, attrs = {}, ...children) {
 }
 
 let toastTimer
-export function toast(msg, ms = 3500) {
+/** Show a short message. `action` ({ label, run }) adds a button, e.g. Undo. */
+export function toast(msg, ms = 3500, action) {
   const t = $('#toast')
-  t.textContent = msg
+  t.replaceChildren(msg)
+  if (action) {
+    t.append(h('button', {
+      class: 'toast-action',
+      onclick: () => { t.hidden = true; clearTimeout(toastTimer); action.run() },
+    }, action.label))
+  }
   t.hidden = false
   clearTimeout(toastTimer)
-  toastTimer = setTimeout(() => (t.hidden = true), ms)
+  toastTimer = setTimeout(() => (t.hidden = true), action ? Math.max(ms, 6000) : ms)
 }
 
 export function debounce(fn, ms) {

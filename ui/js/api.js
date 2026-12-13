@@ -34,6 +34,18 @@ export const api = {
   sourceThumbnail: (id, url) => invoke('source_thumbnail', { id, url }),
   pickManifest: () => T.dialog.open({ multiple: false, filters: isAndroidUA() ? undefined : [{ name: 'Source extension', extensions: ['json'] }] }),
   confirm: (msg, title) => T.dialog.ask(msg, { title, kind: 'warning' }),
+  annotations: bookId => invoke('annotations_list', { bookId }),
+  saveAnnotation: (bookId, annotation) => invoke('annotation_save', { bookId, annotation }),
+  deleteAnnotation: (bookId, id) => invoke('annotation_delete', { bookId, id }),
+  pickSavePath: (defaultPath) => T.dialog.save({ defaultPath, filters: [{ name: 'Markdown', extensions: ['md'] }] }),
+  exportText: (path, contents) => invoke('export_text', { path, contents }),
+  lookup: (query, lang) => invoke('lookup', { query, lang: lang ?? null }),
+  openReference: url => invoke('open_reference_page', { url }),
+  toggleFullscreen: async () => {
+    const w = T.window?.getCurrentWindow?.()
+    if (!w) return
+    await w.setFullscreen(!(await w.isFullscreen()))
+  },
   appVersion: () => T.app.getVersion(),
   updateCheck: () => invoke('update_check'),
   updateInstall: () => invoke('update_install'),
