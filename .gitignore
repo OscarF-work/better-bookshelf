@@ -9,3 +9,8 @@ src-tauri/target
 *.jks
 *.keystore
 keystore.properties
+
+# Never commit signing keys
+*.key
+*.jks
+*.keystore

@@ -34,6 +34,10 @@ export const api = {
   sourceThumbnail: (id, url) => invoke('source_thumbnail', { id, url }),
   pickManifest: () => T.dialog.open({ multiple: false, filters: isAndroidUA() ? undefined : [{ name: 'Source extension', extensions: ['json'] }] }),
   confirm: (msg, title) => T.dialog.ask(msg, { title, kind: 'warning' }),
+  appVersion: () => T.app.getVersion(),
+  updateCheck: () => invoke('update_check'),
+  updateInstall: () => invoke('update_install'),
+  onUpdateProgress: cb => T.event.listen('update-progress', e => cb(e.payload)),
 }
 
 function isAndroidUA() { return /android/i.test(navigator.userAgent) }

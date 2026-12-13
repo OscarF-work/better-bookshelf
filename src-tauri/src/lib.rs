@@ -1,5 +1,7 @@
 //! Tauri shell: exposes the library core to the web UI as commands.
 
+mod updates;
+
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -411,7 +413,7 @@ async fn source_download(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    updates::init(tauri::Builder::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .setup(|app| {
@@ -453,6 +455,8 @@ pub fn run() {
             source_download,
             source_thumbnail,
             take_pending_open,
+            updates::update_check,
+            updates::update_install,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the application");

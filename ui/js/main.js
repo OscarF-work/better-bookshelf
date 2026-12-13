@@ -1,6 +1,7 @@
 import { initLibrary, refresh } from './library.js'
 import { initReader, openBook } from './reader.js'
 import { initSources } from './sources.js'
+import { initUpdates } from './updates.js'
 import { $ } from './util.js'
 
 const showLibrary = () => {
@@ -17,6 +18,9 @@ initLibrary({
     // null means superseded by Back or another book: leave the view alone.
     if ((await openBook(book)) === false) showLibrary()
   },
-}).then(() => initSources({ onImported: refresh })).catch(e => {
+}).then(() => initSources({ onImported: refresh })).then(() => {
+  // Updates are optional; a failure here must not stop the app.
+  initUpdates().catch(e => console.warn('updates unavailable', e))
+}).catch(e => {
   document.body.textContent = `Failed to start: ${e}`
 })
