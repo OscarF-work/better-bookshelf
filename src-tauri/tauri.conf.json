@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Library",
+  "productName": "Better Bookshelf",
   "version": "0.1.0",
   "identifier": "app.library.reader",
   "build": {
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Library",
+        "title": "Better Bookshelf",
         "width": 1200,
         "height": 800,
         "minWidth": 360,

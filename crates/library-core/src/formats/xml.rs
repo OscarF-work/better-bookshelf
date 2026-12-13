@@ -92,14 +92,30 @@ fn start(e: &BytesStart) -> Element {
     el
 }
 
+/// Deepest element nesting accepted; deeper documents are rejected.
+pub const MAX_DEPTH: usize = 256;
+
 /// Parse a document and return its root element.
 pub fn parse(xml: &str) -> Result<Element> {
     let mut reader = Reader::from_str(xml);
     let mut stack: Vec<Element> = vec![Element::default()];
     loop {
         match reader.read_event()? {
-            Event::Start(e) => stack.push(start(&e)),
+            Event::Start(e) => {
+                // stack[0] is the synthetic document node.
+                if stack.len() > MAX_DEPTH {
+                    return Err(Error::Xml(format!(
+                        "elements nested deeper than {MAX_DEPTH}"
+                    )));
+                }
+                stack.push(start(&e));
+            }
             Event::Empty(e) => {
+                if stack.len() > MAX_DEPTH {
+                    return Err(Error::Xml(format!(
+                        "elements nested deeper than {MAX_DEPTH}"
+                    )));
+                }
                 let el = start(&e);
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(el);
@@ -149,4 +165,27 @@ pub fn parse(xml: &str) -> Result<Element> {
 pub fn decode(bytes: &[u8]) -> String {
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn depth_limit() {
+        let ok = format!("{}{}", "<a>".repeat(MAX_DEPTH), "</a>".repeat(MAX_DEPTH));
+        assert!(parse(&ok).is_ok());
+        let deep = format!(
+            "{}{}",
+            "<a>".repeat(MAX_DEPTH + 1),
+            "</a>".repeat(MAX_DEPTH + 1)
+        );
+        assert!(matches!(parse(&deep), Err(Error::Xml(_))));
+        let deep_empty = format!(
+            "{}<b/>{}",
+            "<a>".repeat(MAX_DEPTH),
+            "</a>".repeat(MAX_DEPTH)
+        );
+        assert!(matches!(parse(&deep_empty), Err(Error::Xml(_))));
+    }
 }

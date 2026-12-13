@@ -12,6 +12,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
     library: Mutex<Library>,
+    /// Book opened from the command line / a file association, waiting for
+    /// the UI to pick it up with `take_pending_open`.
+    pending_open: Mutex<Option<i64>>,
 }
 
 /// Errors cross the IPC boundary as plain strings.
@@ -85,6 +88,50 @@ fn mark_opened(state: State<AppState>, id: i64) -> CmdResult<()> {
 #[tauri::command]
 fn all_tags(state: State<AppState>) -> CmdResult<Vec<(String, i64)>> {
     lock(&state)?.all_tags().map_err(err)
+}
+
+/// Return (and clear) the book the app was launched to open, if any.
+#[tauri::command]
+fn take_pending_open(state: State<AppState>) -> Option<i64> {
+    state.pending_open.lock().ok().and_then(|mut p| p.take())
+}
+
+/// Import files passed on the command line (file associations on Windows and
+/// Linux) and ask the UI to open the first one.
+#[cfg(desktop)]
+fn open_launch_files(app: &AppHandle) {
+    let files: Vec<PathBuf> = std::env::args_os()
+        .skip(1)
+        .map(PathBuf::from)
+        .filter(|p| p.is_file())
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let outcomes = match run_import(&app, &files) {
+            Ok(o) => o,
+            Err(e) => {
+                tracing::warn!("importing launch files failed: {e}");
+                return;
+            }
+        };
+        let id = outcomes.iter().find_map(|o| match o {
+            ImportOutcome::Added { book } => Some(book.id),
+            ImportOutcome::Duplicate { existing_id, .. } => Some(*existing_id),
+            ImportOutcome::Failed { path, error } => {
+                tracing::warn!("could not open {path}: {error}");
+                None
+            }
+        });
+        if let Some(id) = id {
+            if let Ok(mut p) = app.state::<AppState>().pending_open.lock() {
+                *p = Some(id);
+            }
+            let _ = app.emit("open-book", id);
+        }
+    });
 }
 
 /// Import files and/or folders given as filesystem paths (desktop).
@@ -210,11 +257,17 @@ pub fn run() {
         .setup(|app| {
             let root = app.path().app_data_dir()?.join("Library");
             let library = Library::open(&root)?;
-            // Let the webview load book files and covers from the library folder.
-            app.asset_protocol_scope().allow_directory(&root, true)?;
+            // Let the webview load book files and covers, but nothing else in
+            // the library folder (library.db must not be served).
+            let scope = app.asset_protocol_scope();
+            scope.allow_directory(library.books_dir(), true)?;
+            scope.allow_directory(library.covers_dir(), true)?;
             app.manage(AppState {
                 library: Mutex::new(library),
+                pending_open: Mutex::new(None),
             });
+            #[cfg(desktop)]
+            open_launch_files(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -228,6 +281,7 @@ pub fn run() {
             all_tags,
             import_paths,
             import_uri,
+            take_pending_open,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the application");

@@ -1,7 +1,6 @@
 //! EPUB 2/3 metadata from the OPF package document.
 
 use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use zip::ZipArchive;
@@ -11,11 +10,7 @@ use crate::error::{Error, Result};
 use crate::model::BookMetadata;
 
 fn read_entry(zip: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8>> {
-    let mut f = zip.by_name(name)?;
-    // `size()` comes from the archive header; don't trust it for allocation.
-    let mut buf = Vec::with_capacity(f.size().min(16 << 20) as usize);
-    f.read_to_end(&mut buf)?;
-    Ok(buf)
+    super::read_zip_entry(zip, name, super::MAX_XML_ENTRY)
 }
 
 fn malformed(reason: impl Into<String>) -> Error {
@@ -81,7 +76,7 @@ pub fn metadata(path: &Path) -> Result<BookMetadata> {
     let mut meta = from_opf(&opf);
     if let Some(href) = cover_href(&opf) {
         let full = resolve(&opf_path, &href);
-        if let Ok(bytes) = read_entry(&mut zip, &full) {
+        if let Ok(bytes) = super::read_zip_entry(&mut zip, &full, super::MAX_IMAGE_ENTRY) {
             let ext = super::image_ext(&full).unwrap_or_else(|| super::sniff_image(&bytes));
             meta.cover = Some((bytes, ext.to_string()));
         }

@@ -2,7 +2,6 @@
 //! the cover is the first image in natural sort order.
 
 use std::fs::File;
-use std::io::Read;
 use std::path::Path;
 
 use zip::ZipArchive;
@@ -23,8 +22,7 @@ pub fn metadata(path: &Path) -> Result<BookMetadata> {
             .next()
             .is_some_and(|b| b.eq_ignore_ascii_case("ComicInfo.xml"))
     }) {
-        let mut buf = Vec::new();
-        zip.by_name(ci)?.read_to_end(&mut buf)?;
+        let buf = super::read_zip_entry(&mut zip, ci, super::MAX_XML_ENTRY)?;
         if let Ok(root) = xml::parse(&xml::decode(&buf)) {
             let t = |n: &str| root.child(n).and_then(Element::trimmed_text);
             meta.title = t("Title");
@@ -56,8 +54,7 @@ pub fn metadata(path: &Path) -> Result<BookMetadata> {
         .collect();
     images.sort_by(|a, b| natural_cmp(a, b));
     if let Some(first) = images.first() {
-        let mut buf = Vec::new();
-        zip.by_name(first)?.read_to_end(&mut buf)?;
+        let buf = super::read_zip_entry(&mut zip, first, super::MAX_IMAGE_ENTRY)?;
         let ext = super::image_ext(first).unwrap_or("jpg");
         meta.cover = Some((buf, ext.to_string()));
     }

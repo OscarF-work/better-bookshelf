@@ -13,7 +13,8 @@ initLibrary({
   openBook: async book => {
     $('#library-view').hidden = true
     $('#reader-view').hidden = false
-    if (!(await openBook(book))) showLibrary()
+    // null means superseded by Back or another book: leave the view alone.
+    if ((await openBook(book)) === false) showLibrary()
   },
 }).catch(e => {
   document.body.textContent = `Failed to start: ${e}`

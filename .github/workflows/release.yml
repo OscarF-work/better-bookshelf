@@ -71,7 +71,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'v__VERSION__' }}
-          releaseName: "Library v__VERSION__"
+          releaseName: "Better Bookshelf v__VERSION__"
           releaseBody: "Download the installer for your platform below. Windows: .exe (or .msi). macOS: .dmg. Linux: .AppImage, .deb or .rpm. Android: .apk."
           releaseDraft: true
           prerelease: false
@@ -138,7 +138,7 @@ jobs:
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           mkdir -p dist
-          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dist/Library_${VERSION}_android.apk"
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "dist/Better-Bookshelf_${VERSION}_android.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
@@ -161,5 +161,5 @@ jobs:
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           TAG="${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}"
           TAG=${TAG:-v$VERSION}
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Library v$VERSION" --notes "Installers for all platforms."
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Better Bookshelf v$VERSION" --notes "Installers for all platforms."
           gh release upload "$TAG" dist/*.apk --clobber

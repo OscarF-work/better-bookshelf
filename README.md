@@ -1,4 +1,4 @@
-# Library
+# Better Bookshelf
 
 A cross-platform ebook library and reader for Windows, macOS, Linux and Android.
 It's like Calibre, with a cleaner UI. Built with a Rust core and a Tauri 2 shell.

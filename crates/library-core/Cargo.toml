@@ -17,6 +17,7 @@ walkdir = "2"
 lopdf = { version = "0.36", default-features = false }
 mobi = "0.8"
 time = { version = "0.3", features = ["formatting"] }
+encoding_rs = "0.8"
 
 [dev-dependencies]
 tempfile = "3"

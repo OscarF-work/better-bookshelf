@@ -1,4 +1,4 @@
-import { api, isAndroid } from './api.js'
+import { api, isAndroid, isMobile } from './api.js'
 import { $, $$, h, toast, debounce, coverColor, pct, prefs } from './util.js'
 
 const FORMAT_LABELS = {
@@ -39,6 +39,8 @@ export async function initLibrary({ openBook }) {
   $('#layout-list').onclick = () => setLayout('list')
   $('#import-files').onclick = importFiles
   $('#empty-import').onclick = importFiles
+  // The folder picker is not supported on Android/iOS.
+  $('#import-folder').hidden = isMobile
   $('#import-folder').onclick = importFolder
   $('#details-close').onclick = closeDetails
   $('#menu-btn').onclick = () => $('#sidebar').classList.toggle('open')
@@ -68,6 +70,38 @@ export async function initLibrary({ openBook }) {
   }).catch(() => {})
 
   await refresh()
+
+  // Books opened from the OS (file associations): one pending from launch,
+  // and later ones delivered as events while running.
+  api.onOpenBook(id => openById(id)).catch(() => {})
+  try {
+    const pending = await api.takePendingOpen()
+    if (pending != null) openById(pending)
+  } catch (e) {
+    console.warn('take_pending_open unavailable', e)
+  }
+}
+
+async function openById(id) {
+  try {
+    const book = await api.getBook(id)
+    closeDetails()
+    await onOpenBook(book)
+  } catch (e) {
+    toast(`Could not open book: ${e}`)
+  }
+}
+
+/** Re-fetch so the reader resumes at the latest saved position. */
+async function openFresh(book) {
+  let fresh = book
+  try {
+    fresh = await api.getBook(book.id)
+  } catch (e) {
+    toast(`Could not open book: ${e}`)
+    return
+  }
+  await onOpenBook(fresh)
 }
 
 function setLayout(layout) {
@@ -176,7 +210,7 @@ async function showDetails(id) {
     h('h2', {}, book.title),
     h('div', { class: 'by' }, book.authors.join(', ') || 'Unknown author'),
     h('div', { class: 'actions' },
-      h('button', { class: 'primary', onclick: () => onOpenBook(book) }, book.progress ? `Continue · ${pct(book.progress.fraction)}` : 'Read'),
+      h('button', { class: 'primary', onclick: () => openFresh(book) }, book.progress ? `Continue · ${pct(book.progress.fraction)}` : 'Read'),
       h('button', { onclick: () => editDetails(book) }, 'Edit')),
     book.description ? h('p', { class: 'desc' }, book.description) : null,
     h('dl', {},
@@ -192,33 +226,64 @@ async function showDetails(id) {
 }
 
 function editDetails(book) {
-  const field = (label, name, value, tag = 'input') => h('label', {}, label,
-    tag === 'textarea' ? h('textarea', { name }, value ?? '') : h('input', { name, value: value ?? '' }))
+  const field = (label, name, value, tag = 'input', attrs = {}) => h('label', {}, label,
+    tag === 'textarea' ? h('textarea', { name, ...attrs }, value ?? '') : h('input', { name, value: value ?? '', ...attrs }))
+  const commaList = s => s.split(',').map(x => x.trim()).filter(Boolean)
+  const lineList = s => s.split(/\r?\n/).map(x => x.trim()).filter(Boolean)
+  const sameList = (a, b) => a.length === b.length && a.every((x, i) => x === b[i])
   const form = h('form', {
     onsubmit: async e => {
       e.preventDefault()
       const d = new FormData(form)
-      const list = s => s.split(',').map(x => x.trim()).filter(Boolean)
-      const idx = d.get('series_index').trim()
-      await api.updateMetadata(book.id, {
-        title: d.get('title').trim() || book.title,
-        authors: list(d.get('authors')),
-        series: d.get('series'),
-        series_index: idx ? Number(idx) : null,
-        publisher: d.get('publisher'),
-        language: d.get('language'),
-        description: d.get('description'),
-        tags: list(d.get('tags')),
-      })
+      const str = k => String(d.get(k) ?? '')
+      const patch = {}
+
+      const title = str('title').trim()
+      if (title && title !== book.title) patch.title = title
+
+      const authors = lineList(str('authors'))
+      if (!sameList(authors, book.authors)) patch.authors = authors
+
+      const tags = commaList(str('tags'))
+      if (!sameList(tags, book.tags)) patch.tags = tags
+
+      for (const k of ['series', 'publisher', 'language', 'description']) {
+        const v = k === 'description' ? str(k) : str(k).trim()
+        if (v !== (book[k] ?? '')) patch[k] = v
+      }
+
+      const idxRaw = str('series_index').trim()
+      if (idxRaw) {
+        const idx = Number(idxRaw)
+        if (!Number.isFinite(idx) || idx < 0) {
+          toast('Number in series must be a non-negative number, or empty.')
+          form.elements.series_index.focus()
+          return
+        }
+        if (idx !== book.series_index) patch.series_index = idx
+      } else if (book.series_index != null) {
+        patch.clear_series_index = true
+      }
+
+      if (!Object.keys(patch).length) {
+        showDetails(book.id)
+        return
+      }
+      try {
+        await api.updateMetadata(book.id, patch)
+      } catch (err) {
+        toast(`Could not save: ${err}`)
+        return
+      }
       toast('Saved')
       await refresh()
       showDetails(book.id)
     },
   },
   field('Title', 'title', book.title),
-  field('Authors (comma separated)', 'authors', book.authors.join(', ')),
+  field('Authors (one per line)', 'authors', book.authors.join('\n'), 'textarea', { rows: Math.max(2, book.authors.length + 1) }),
   field('Series', 'series', book.series),
-  field('Number in series', 'series_index', book.series_index),
+  field('Number in series', 'series_index', book.series_index, 'input', { inputmode: 'decimal' }),
   field('Tags (comma separated)', 'tags', book.tags.join(', ')),
   field('Publisher', 'publisher', book.publisher),
   field('Language', 'language', book.language),
@@ -243,6 +308,15 @@ function closeDetails() {
 }
 
 async function importFiles() {
+  try {
+    await doImportFiles()
+  } catch (e) {
+    $('#import-status').hidden = true
+    toast(`Import failed: ${e}`)
+  }
+}
+
+async function doImportFiles() {
   // Android's picker filters by MIME type and knows none for fb2, azw3, ...,
   // so an extension filter would hide those books; let Rust sniff the format.
   const picked = await api.pickFiles(isAndroid ? [] : state.extensions)
@@ -270,8 +344,12 @@ async function importFiles() {
 }
 
 async function importFolder() {
-  const dir = await api.pickFolder()
-  if (dir) report(await api.importPaths([dir]))
+  try {
+    const dir = await api.pickFolder()
+    if (dir) report(await api.importPaths([dir]))
+  } catch (e) {
+    toast(`Import failed: ${e}`)
+  }
 }
 
 function report(results) {

@@ -77,6 +77,9 @@ pub struct MetadataPatch {
     pub description: Option<String>,
     pub series: Option<String>,
     pub series_index: Option<f64>,
+    /// Set `series_index` to NULL. Needed because `None` means "unchanged".
+    #[serde(default)]
+    pub clear_series_index: bool,
     pub tags: Option<Vec<String>>,
 }
 
@@ -376,7 +379,9 @@ impl Library {
                 )?;
             }
         }
-        if let Some(i) = p.series_index {
+        if p.clear_series_index {
+            tx.execute("UPDATE books SET series_index = NULL WHERE id = ?1", [id])?;
+        } else if let Some(i) = p.series_index {
             tx.execute(
                 "UPDATE books SET series_index = ?1 WHERE id = ?2",
                 params![i, id],
@@ -428,23 +433,43 @@ impl Library {
     /// live inside the library folder.
     pub fn delete_book(&self, id: i64) -> Result<()> {
         let book = self.get_book(id)?;
-        self.conn.execute("DELETE FROM books WHERE id = ?1", [id])?;
+        if self.conn.execute("DELETE FROM books WHERE id = ?1", [id])? == 0 {
+            return Err(Error::NotFound(id));
+        }
+        // The row is gone; failing to clean up files shouldn't undo that, so
+        // file errors are logged rather than returned.
         let inside = |p: &Path| p.starts_with(&self.root);
         let file = PathBuf::from(&book.path);
         if inside(&file) {
-            let _ = std::fs::remove_file(&file);
+            remove_file_logged(&file);
             if let Some(dir) = file.parent() {
                 if dir != self.books_dir() {
-                    let _ = std::fs::remove_dir(dir); // only if empty
+                    // Only succeeds if empty; anything else is left alone.
+                    match std::fs::remove_dir(dir) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            tracing::warn!("could not remove book folder {}: {e}", dir.display())
+                        }
+                    }
                 }
             }
         }
         if let Some(c) = book.cover_path.map(PathBuf::from) {
             if inside(&c) {
-                let _ = std::fs::remove_file(c);
+                remove_file_logged(&c);
             }
         }
         Ok(())
+    }
+}
+
+/// Remove a file; a missing file is fine, other failures are logged.
+fn remove_file_logged(path: &Path) {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => tracing::warn!("could not remove {}: {e}", path.display()),
     }
 }
 
@@ -493,6 +518,38 @@ mod tests {
         assert_eq!(sort_key("The Hobbit"), "hobbit");
         assert_eq!(author_sort_key("Ursula K. Le Guin"), "guin, ursula k. le");
         assert_eq!(author_sort_key("Doe, Jane"), "doe, jane");
+    }
+
+    #[test]
+    fn clears_series_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(tmp.path()).unwrap();
+        let meta = BookMetadata {
+            title: Some("T".into()),
+            series: Some("S".into()),
+            series_index: Some(2.0),
+            ..Default::default()
+        };
+        let book = lib
+            .insert_book(&meta, Format::Epub, Path::new("/x/t.epub"), "h", 1)
+            .unwrap();
+        assert_eq!(book.series_index, Some(2.0));
+
+        // Absent flag leaves the index alone.
+        let b = lib
+            .update_metadata(book.id, &MetadataPatch::default())
+            .unwrap();
+        assert_eq!(b.series_index, Some(2.0));
+
+        // The flag clears the index even if a value is also sent.
+        let patch = MetadataPatch {
+            clear_series_index: true,
+            series_index: Some(5.0),
+            ..Default::default()
+        };
+        let b = lib.update_metadata(book.id, &patch).unwrap();
+        assert_eq!(b.series_index, None);
+        assert_eq!(b.series.as_deref(), Some("S"));
     }
 
     #[test]

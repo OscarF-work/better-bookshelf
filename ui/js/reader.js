@@ -142,67 +142,123 @@ async function loadFile(b) {
   return new File([blob], name)
 }
 
+// Incremented on every open and close; a load that finishes after the
+// generation moved on belongs to a book the user has left and is discarded.
+let loadGen = 0
+
+/** Save the current view's position (for the book it belongs to) and tear it down. */
+async function disposeView() {
+  clearTimeout(saveTimer)
+  const v = view
+  const id = v?.bookId
+  view = null
+  book = null
+  if (!v) return
+  const loc = v.lastLocation
+  v.close?.()
+  v.remove()
+  if (id != null && loc) {
+    await api.setProgress(id, { location: loc.cfi ?? String(loc.fraction), fraction: loc.fraction ?? 0 }).catch(() => {})
+  }
+}
+
+function resetSearch() {
+  searchRun++
+  try { view?.clearSearch() } catch {}
+  $('#reader-search').value = ''
+  $('#search-results').replaceChildren()
+}
+
+/**
+ * Open a book in the reader. Resolves to true when opened, false when it could
+ * not be opened, and null when the load was superseded (Back, or another book).
+ */
 export async function openBook(b) {
   if (b.format === 'cbr') {
     toast('CBR (RAR) comics can be stored but not opened yet. Convert to CBZ to read.')
     return false
   }
+  const token = ++loadGen
+  const stale = () => token !== loadGen
+  resetSearch()
+  await disposeView()
+  if (stale()) return null
   try {
     await import('../vendor/foliate-js/view.js')
   } catch {
+    if (stale()) return null
     toast('The reader engine is not installed (ui/vendor/foliate-js). See README.')
     return false
   }
+  if (stale()) return null
   book = b
   $('#reader-title').textContent = b.title
   $('#reader-percent').textContent = pct(b.progress?.fraction)
+  $('#reader-progress').value = b.progress?.fraction ?? 0
+  $('#reader-chapter').textContent = ''
+  $('#toc').replaceChildren()
   const container = $('#reader-container')
   container.replaceChildren()
-  view = document.createElement('foliate-view')
-  container.append(view)
+  const v = document.createElement('foliate-view')
+  v.bookId = b.id
+  view = v
+  container.append(v)
+  const discard = () => {
+    if (view === v) { view = null; book = null }
+    v.close?.()
+    v.remove()
+    return null
+  }
   try {
-    await view.open(await loadFile(b))
+    await v.open(await loadFile(b))
   } catch (e) {
+    if (stale()) return discard()
     toast(`Could not open this book: ${e.message ?? e}`)
-    view.remove()
-    view = null
+    discard()
     return false
   }
-  view.addEventListener('relocate', onRelocate)
-  view.addEventListener('load', ({ detail: { doc } }) => {
+  if (stale()) return discard()
+  v.addEventListener('relocate', e => onRelocate(e, v))
+  v.addEventListener('load', ({ detail: { doc } }) => {
     doc.addEventListener('keydown', e => handleKey(e.key, e))
   })
   applySettings()
-  renderToc()
+  renderToc(v)
   try {
-    await view.init({ lastLocation: b.progress?.location, showTextStart: !b.progress })
+    await v.init({ lastLocation: b.progress?.location, showTextStart: !b.progress })
   } catch (e) {
+    if (stale()) return discard()
     // A stale or invalid saved location must not leave a blank reader.
     console.warn('Could not restore reading position', e)
-    try { await view.goToFraction(b.progress?.fraction ?? 0) } catch { await view.renderer?.next?.() }
+    try { await v.goToFraction(b.progress?.fraction ?? 0) } catch { await v.renderer?.next?.() }
   }
+  if (stale()) return discard()
   api.markOpened(b.id).catch(() => {})
   return true
 }
 
-function onRelocate({ detail }) {
+function onRelocate({ detail }, v) {
+  // Events from a view that has been replaced or closed must not touch the UI
+  // or write progress.
+  if (v !== view) return
+  const id = v.bookId
   const { fraction, tocItem, cfi } = detail
   $('#reader-progress').value = fraction
   $('#reader-percent').textContent = pct(fraction)
   $('#reader-chapter').textContent = tocItem?.label ?? ''
   for (const a of $('#toc').querySelectorAll('a')) a.classList.toggle('current', a.dataset.href === tocItem?.href)
-  // Save progress, at most every 800 ms.
+  // Save progress, at most every 800 ms, always to the book this view shows.
   clearTimeout(saveTimer)
   const location = cfi ?? String(fraction)
   saveTimer = setTimeout(() => {
-    if (book) api.setProgress(book.id, { location, fraction }).catch(() => {})
+    api.setProgress(id, { location, fraction }).catch(() => {})
   }, 800)
 }
 
-function renderToc() {
-  const toc = view.book.toc ?? []
+function renderToc(v) {
+  const toc = v.book.toc ?? []
   const build = items => items.map(item => h('div', {},
-    h('a', { href: '#', 'data-href': item.href, onclick: e => { e.preventDefault(); view.goTo(item.href); togglePanel(null) } }, item.label?.trim() || '—'),
+    h('a', { href: '#', 'data-href': item.href, onclick: e => { e.preventDefault(); v.goTo(item.href); togglePanel(null) } }, item.label?.trim() || '—'),
     item.subitems?.length ? h('div', { class: 'sub' }, build(item.subitems)) : null))
   $('#toc').replaceChildren(...(toc.length ? build(toc) : [h('p', { style: { color: 'var(--muted)' } }, 'No table of contents')]))
 }
@@ -211,33 +267,36 @@ let searchRun = 0
 async function runSearch(query) {
   const out = $('#search-results')
   const run = ++searchRun
-  view?.clearSearch()
+  const v = view
+  try { v?.clearSearch() } catch {}
   out.replaceChildren()
-  if (!query.trim() || !view) return
+  if (!query.trim() || !v) return
   out.append(h('p', { style: { color: 'var(--muted)' } }, 'Searching…'))
   let count = 0
-  for await (const r of view.search({ query })) {
-    if (run !== searchRun) return
-    if (r === 'done') break
-    if (!r.subitems) continue
-    if (count === 0) out.replaceChildren()
-    for (const { cfi, excerpt } of r.subitems) {
-      count++
-      out.append(h('div', { class: 'hit', onclick: () => view.goTo(cfi) },
-        excerpt.pre, h('mark', {}, excerpt.match), excerpt.post))
+  try {
+    for await (const r of v.search({ query })) {
+      if (run !== searchRun || v !== view) return
+      if (r === 'done') break
+      if (!r.subitems) continue
+      if (count === 0) out.replaceChildren()
+      for (const { cfi, excerpt } of r.subitems) {
+        count++
+        out.append(h('div', { class: 'hit', onclick: () => v.goTo(cfi) },
+          excerpt.pre, h('mark', {}, excerpt.match), excerpt.post))
+      }
     }
+  } catch (e) {
+    if (run !== searchRun || v !== view) return
+    console.warn('Search failed', e)
   }
-  if (run === searchRun && count === 0) out.replaceChildren(h('p', { style: { color: 'var(--muted)' } }, 'No matches'))
+  if (run === searchRun && v === view && count === 0) out.replaceChildren(h('p', { style: { color: 'var(--muted)' } }, 'No matches'))
 }
 
 export async function closeBook() {
-  clearTimeout(saveTimer)
-  const loc = view?.lastLocation
-  if (book && loc) await api.setProgress(book.id, { location: loc.cfi ?? String(loc.fraction), fraction: loc.fraction ?? 0 }).catch(() => {})
-  view?.close?.()
-  view?.remove()
-  view = null
-  book = null
+  const token = ++loadGen // discard any open still in flight
+  resetSearch()
   togglePanel(null)
-  onClose()
+  await disposeView()
+  // Another book may have been opened while progress was being saved.
+  if (token === loadGen) onClose()
 }

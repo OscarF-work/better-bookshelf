@@ -175,6 +175,39 @@ pub fn title_from_filename(path: &Path) -> String {
     xml::collapse_ws(&stem.replace('_', " "))
 }
 
+/// Largest decompressed size accepted for a metadata/XML archive entry.
+pub(crate) const MAX_XML_ENTRY: u64 = 16 << 20;
+/// Largest decompressed size accepted for a cover image archive entry.
+pub(crate) const MAX_IMAGE_ENTRY: u64 = 32 << 20;
+
+/// Read a zip entry, failing if its actual decompressed size exceeds `limit`.
+/// The header's declared size is not trusted: the limit is enforced while
+/// reading.
+pub(crate) fn read_zip_entry<R: std::io::Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    name: &str,
+    limit: u64,
+) -> Result<Vec<u8>> {
+    let entry = zip.by_name(name)?;
+    if entry.size() > limit {
+        return Err(entry_too_large(name, limit));
+    }
+    let mut buf = Vec::with_capacity(entry.size().min(limit) as usize);
+    // Read one byte past the limit so an oversized entry is detectable.
+    entry.take(limit + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(entry_too_large(name, limit));
+    }
+    Ok(buf)
+}
+
+fn entry_too_large(name: &str, limit: u64) -> Error {
+    Error::Malformed {
+        format: "archive",
+        reason: format!("entry {name} exceeds {} MB", limit >> 20),
+    }
+}
+
 pub(crate) fn image_ext(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
     [
@@ -221,6 +254,23 @@ mod tests {
     fn filename_titles() {
         assert_eq!(title_from_filename(Path::new("/a/My_Book.epub")), "My Book");
         assert_eq!(title_from_filename(Path::new("x.fb2.zip")), "x");
+    }
+
+    #[test]
+    fn zip_entry_limit_enforced() {
+        use std::io::{Cursor, Write};
+        let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        w.start_file("big.xml", opts).unwrap();
+        w.write_all(&vec![b'a'; 4096]).unwrap();
+        let data = w.finish().unwrap().into_inner();
+        let mut zip = zip::ZipArchive::new(Cursor::new(data)).unwrap();
+        assert_eq!(
+            read_zip_entry(&mut zip, "big.xml", 4096).unwrap().len(),
+            4096
+        );
+        assert!(read_zip_entry(&mut zip, "big.xml", 4095).is_err());
     }
 
     #[test]
