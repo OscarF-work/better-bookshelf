@@ -92,9 +92,8 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - uses: android-actions/setup-android@v3
-      - name: Install NDK
-        run: sdkmanager --install "ndk;27.0.12077973"
+      # GitHub's Ubuntu runners ship the Android SDK and NDK preinstalled
+      # (ANDROID_HOME, ANDROID_NDK_LATEST_HOME), so no setup step is needed.
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
@@ -103,9 +102,8 @@ jobs:
           key: android
       - run: npm ci
       - name: Generate Android project
-        env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
         run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           npx tauri android init --ci
           python3 scripts/android-signing.py
       - name: Set up signing key
@@ -131,9 +129,9 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
           } > src-tauri/gen/android/keystore.properties
       - name: Build APK
-        env:
-          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.0.12077973
-        run: npx tauri android build --apk
+        run: |
+          export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          npx tauri android build --apk
       - name: Collect APK
         run: |
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
