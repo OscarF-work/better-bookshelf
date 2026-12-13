@@ -79,7 +79,7 @@ Windows `.exe` (NSIS) and `.msi`, macOS universal `.dmg`, Linux `.AppImage`, `.d
 It runs when you push to the `release` branch (`git push origin main:release`), push a tag like `v0.1.0`, or start it from the Actions tab.
 
 The release is named after the version in `src-tauri/tauri.conf.json`. Each run replaces the draft's
-files with its own build and pins the draft to that commit; it never changes a published release.
+files with its own build and pins the draft to that commit, and stops if the release is already published.
 Bump the version before building the next release. While a build is running, leave its draft and tag
 alone: the script re-checks before every change, but publishing by hand mid-run can still race it.
 
