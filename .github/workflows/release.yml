@@ -50,7 +50,8 @@ jobs:
           if [ "$REF_TYPE" = tag ] && [ "$REF_NAME" != "v$VERSION" ]; then
             echo "::error::tag $REF_NAME doesn't match the app version v$VERSION"; exit 1
           fi
-          # Drafts are invisible to this read-only token; a published release is not.
+          # Early, advisory check (drafts are invisible to this read-only token);
+          # the publish job re-checks with full access before writing anything.
           if gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null | grep -qx false; then
             echo "::error::v$VERSION is already published. Bump the version in tauri.conf.json first."; exit 1
           fi
@@ -58,10 +59,10 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  # Build jobs only produce files; nothing is uploaded to a release until the
+  # publish job, which checks the release right before it writes.
   desktop:
     needs: test
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -95,15 +96,26 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm
       - run: npm ci
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        id: tauri
         with:
-          tagName: v__VERSION__
-          releaseName: "Better Bookshelf v__VERSION__"
-          releaseBody: "Download the installer for your platform below. Windows: .exe (or .msi). macOS: .dmg. Linux: .AppImage, .deb or .rpm. Android: .apk."
-          releaseDraft: true
-          prerelease: false
           args: ${{ matrix.args }}
+      - name: Collect installers
+        shell: bash
+        env:
+          PATHS: ${{ steps.tauri.outputs.artifactPaths }}
+        run: |
+          mkdir -p dist
+          node -e 'for (const p of JSON.parse(process.env.PATHS)) console.log(p)' |
+            while IFS= read -r p; do
+              # Skip the bare .app folder; the .dmg carries it.
+              if [ -f "$p" ]; then cp "$p" dist/; fi
+            done
+          ls -la dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: installers-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
 
   android:
     needs: test
@@ -175,8 +187,9 @@ jobs:
           name: android-apk
           path: dist/*.apk
 
-  publish-apk:
-    # Runs after the desktop jobs so it attaches to the draft release they made.
+  publish:
+    # The only job that can write to releases. It attaches everything to a
+    # draft release for this version, pinned to the commit that was built.
     needs: [desktop, android]
     runs-on: ubuntu-22.04
     permissions:
@@ -187,20 +200,46 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: android-apk
           path: dist
-      - name: Attach APK to the draft release
+          merge-multiple: true
+      - name: Attach installers to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
         run: |
+          set -euo pipefail
           VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
           if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::unexpected version '$VERSION'"; exit 1
           fi
           TAG="v$VERSION"
-          if gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null | grep -qx false; then
-            echo "::error::$TAG is already published; not replacing its APK."; exit 1
+          # This token can see drafts, so a failed lookup is a real error.
+          release() { gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\")"; }
+          # If the tag exists (pushed by hand, or from a published release) it
+          # must point at the commit this run built.
+          TAG_SHA=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha 2>/dev/null || true)
+          if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$SHA" ]; then
+            echo "::error::tag $TAG points at $TAG_SHA, not this build ($SHA)."; exit 1
           fi
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --title "Better Bookshelf v$VERSION" --notes "Installers for all platforms."
-          gh release upload "$TAG" dist/*.apk --clobber
+          INFO=$(release)
+          if [ -z "$INFO" ]; then
+            gh release create "$TAG" --draft --target "$SHA" \
+              --title "Better Bookshelf v$VERSION" \
+              --notes "Download the installer for your platform below. Windows: .exe (or .msi). macOS: .dmg. Linux: .AppImage, .deb or .rpm. Android: .apk."
+            INFO=$(release)
+          fi
+          ID=$(jq -r .id <<<"$INFO")
+          if [ "$(jq -r .draft <<<"$INFO")" != true ]; then
+            echo "::error::$TAG is already published; not touching it."; exit 1
+          fi
+          # Pin the draft to this build's commit and replace its files with this build's.
+          gh api -X PATCH "repos/$GH_REPO/releases/$ID" -f target_commitish="$SHA" >/dev/null
+          for asset in $(gh api "repos/$GH_REPO/releases/$ID/assets?per_page=100" --jq '.[].id'); do
+            gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset"
+          done
+          # Last check right before writing.
+          if [ "$(gh api "repos/$GH_REPO/releases/$ID" --jq .draft)" != true ]; then
+            echo "::error::$TAG was published during this run; stopping."; exit 1
+          fi
+          gh release upload "$TAG" dist/*

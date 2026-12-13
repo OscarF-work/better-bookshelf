@@ -22,7 +22,7 @@ pub const MAX_THUMB_BYTES: u64 = 2 * 1024 * 1024;
 /// An agent whose DNS resolver drops non-public addresses unless the policy
 /// allows them. The connection uses exactly the addresses that were checked,
 /// so a hostname can't pass the check and then resolve somewhere else.
-fn agent(policy: Policy, deadline: Instant) -> Result<ureq::Agent> {
+fn agent(policy: Policy, local_only: bool, deadline: Instant) -> Result<ureq::Agent> {
     let left = deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
@@ -32,13 +32,25 @@ fn agent(policy: Policy, deadline: Instant) -> Result<ureq::Agent> {
         .timeout(left)
         .user_agent(USER_AGENT)
         .redirects(0)
-        .resolver(move |netloc: &str| vet(netloc, policy))
+        .resolver(move |netloc: &str| vet(netloc, policy, local_only))
         .build())
 }
 
 /// Resolve a host:port and keep only the addresses the policy allows.
-fn vet(netloc: &str, policy: Policy) -> std::io::Result<Vec<SocketAddr>> {
+/// With `local_only`, keep only local addresses (used when a login is about
+/// to be sent over plain HTTP).
+fn vet(netloc: &str, policy: Policy, local_only: bool) -> std::io::Result<Vec<SocketAddr>> {
     let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+    if local_only {
+        let local: Vec<SocketAddr> = addrs
+            .into_iter()
+            .filter(|a| is_private_ip(a.ip()))
+            .collect();
+        if local.is_empty() {
+            return Err(std::io::Error::other(CLEARTEXT_BLOCKED));
+        }
+        return Ok(local);
+    }
     if policy.allow_private {
         return Ok(addrs);
     }
@@ -51,6 +63,9 @@ fn vet(netloc: &str, policy: Policy) -> std::io::Result<Vec<SocketAddr>> {
     }
     Ok(public)
 }
+
+const CLEARTEXT_BLOCKED: &str =
+    "this source needs a login but uses http://. Use its https:// address.";
 
 const LOCAL_BLOCKED: &str =
     "this link points into your local network, which this source isn't allowed to reach";
@@ -104,7 +119,12 @@ pub fn is_private_ip(ip: IpAddr) -> bool {
                 return is_private_ip(IpAddr::V4(v4));
             }
             if s[0] == 0x64 && s[1] == 0xff9b {
-                // NAT64 64:ff9b::/96 and 64:ff9b:1::/48
+                // Well-known NAT64 prefix 64:ff9b::/96 embeds the IPv4 address
+                // in the last 32 bits. Anything else under 64:ff9b (including
+                // the local-use 64:ff9b:1::/48) is refused outright.
+                if s[2..6] != [0; 4] {
+                    return true;
+                }
                 let o = v.octets();
                 return is_private_ip(IpAddr::V4([o[12], o[13], o[14], o[15]].into()));
             }
@@ -178,21 +198,19 @@ fn request(
         if private && !policy.allow_private {
             return Err(Error::Network(LOCAL_BLOCKED.into()));
         }
-        let mut req = agent(policy, deadline)?
+        // Credentials only ever go to the catalog's own server, and never in
+        // the clear over the internet: over plain HTTP they're sent only if
+        // the address actually connected to is a local one.
+        let creds = auth.filter(|_| current.origin() == origin);
+        let cleartext = creds.is_some() && current.scheme() == "http";
+        if cleartext && !private {
+            return Err(Error::Network(CLEARTEXT_BLOCKED.into()));
+        }
+        let mut req = agent(policy, cleartext, deadline)?
             .get(current.as_str())
             .set("Accept", accept);
-        // Credentials only ever go to the catalog's own server, and never in
-        // the clear over the internet.
-        if let Some((k, v)) = auth {
-            if current.origin() == origin {
-                if current.scheme() == "http" && !private {
-                    return Err(Error::Network(
-                        "this source needs a login but uses http://. Use its https:// address."
-                            .into(),
-                    ));
-                }
-                req = req.set(k, v);
-            }
+        if let Some((k, v)) = creds {
+            req = req.set(k, v);
         }
         match req.call() {
             Ok(r) if (300..400).contains(&r.status()) => {
@@ -216,8 +234,10 @@ fn request(
             }
             Err(e) => {
                 let text = e.to_string();
-                if text.contains(LOCAL_BLOCKED) {
-                    return Err(Error::Network(LOCAL_BLOCKED.into()));
+                for known in [LOCAL_BLOCKED, CLEARTEXT_BLOCKED] {
+                    if text.contains(known) {
+                        return Err(Error::Network(known.into()));
+                    }
                 }
                 return Err(Error::Network(text));
             }
@@ -414,15 +434,17 @@ mod tests {
         assert!(e.contains("login inside"), "{e}");
         // Whatever a name resolves to is checked on the addresses actually
         // used for the connection (localhost resolves via the hosts file).
-        assert!(vet("localhost:9", net).is_err());
-        assert!(vet("127.0.0.1:9", net).is_err());
-        assert!(vet(
-            "127.0.0.1:9",
-            Policy {
-                allow_private: true
-            }
-        )
-        .is_ok());
+        let lan = Policy {
+            allow_private: true,
+        };
+        assert!(vet("localhost:9", net, false).is_err());
+        assert!(vet("127.0.0.1:9", net, false).is_err());
+        assert!(vet("127.0.0.1:9", lan, false).is_ok());
+        // Cleartext logins only to addresses that really are local.
+        assert!(vet("127.0.0.1:9", lan, true).is_ok());
+        assert!(vet("93.184.215.14:80", lan, true).is_err());
+        assert!(is_private_ip("64:ff9b:1::5db8:d70e".parse().unwrap()));
+        assert!(!is_private_ip("64:ff9b::5db8:d70e".parse().unwrap()));
         for ip in [
             "::ffff:127.0.0.1",
             "64:ff9b::a00:1",

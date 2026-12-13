@@ -108,7 +108,18 @@ impl SourceRegistry {
         out
     }
 
+    fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Manifest and settings read together under the lock, so they always
+    /// belong to the same version of the source.
     fn get(&self, id: &str) -> Result<(SourceManifest, Settings)> {
+        let _g = self.guard();
+        self.get_locked(id)
+    }
+
+    fn get_locked(&self, id: &str) -> Result<(SourceManifest, Settings)> {
         let m = self
             .manifests()
             .into_iter()
@@ -120,6 +131,7 @@ impl SourceRegistry {
     }
 
     pub fn list(&self) -> Vec<SourceInfo> {
+        let _g = self.guard();
         let settings = self.load_settings();
         self.manifests()
             .into_iter()
@@ -131,7 +143,12 @@ impl SourceRegistry {
     }
 
     pub fn info(&self, id: &str) -> Result<SourceInfo> {
-        let (m, vals) = self.get(id)?;
+        let _g = self.guard();
+        self.info_locked(id)
+    }
+
+    fn info_locked(&self, id: &str) -> Result<SourceInfo> {
+        let (m, vals) = self.get_locked(id)?;
         let builtin = manifest::builtin().iter().any(|b| b.id == id);
         Ok(info(&m, builtin, &vals))
     }
@@ -143,7 +160,7 @@ impl SourceRegistry {
         id: &str,
         values: BTreeMap<String, Option<String>>,
     ) -> Result<SourceInfo> {
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = self.guard();
         self.save_settings_locked(id, values)
     }
 
@@ -152,7 +169,7 @@ impl SourceRegistry {
         id: &str,
         values: BTreeMap<String, Option<String>>,
     ) -> Result<SourceInfo> {
-        let (m, _) = self.get(id)?;
+        let (m, _) = self.get_locked(id)?;
         let mut file = self.load_settings();
         let entry = file.sources.entry(id.to_string()).or_default();
         for f in &m.settings {
@@ -167,7 +184,7 @@ impl SourceRegistry {
             }
         }
         self.store_settings(&file)?;
-        self.info(id)
+        self.info_locked(id)
     }
 
     /// Add a plain OPDS catalog by address.
@@ -178,7 +195,7 @@ impl SourceRegistry {
         username: &str,
         password: &str,
     ) -> Result<SourceInfo> {
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = self.guard();
         let url = url.trim();
         let parsed = url::Url::parse(url)
             .map_err(|_| Error::Invalid("enter a full address starting with https://".into()))?;
@@ -227,7 +244,7 @@ impl SourceRegistry {
             v.insert("password".to_string(), Some(password.to_string()));
             self.save_settings_locked(&id, v)?;
         }
-        self.info(&id)
+        self.info_locked(&id)
     }
 
     /// Install (or update) an extension from its manifest JSON.
@@ -239,7 +256,7 @@ impl SourceRegistry {
                 m.id
             )));
         }
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = self.guard();
         // Saved values only carry over to a new version of the same, valid,
         // installed extension that sends them to the same places and keeps
         // its secrets secret. Anything else (no previous manifest, one that no
@@ -256,7 +273,7 @@ impl SourceRegistry {
             }
         }
         self.write_manifest(&m)?;
-        self.info(&m.id)
+        self.info_locked(&m.id)
     }
 
     fn write_manifest(&self, m: &SourceManifest) -> Result<()> {
@@ -266,7 +283,7 @@ impl SourceRegistry {
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
-        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _g = self.guard();
         if manifest::builtin().iter().any(|b| b.id == id) {
             return Err(Error::Invalid("built-in sources can't be removed".into()));
         }
