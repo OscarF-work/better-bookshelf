@@ -86,3 +86,31 @@ alone: the script re-checks before every change, but publishing by hand mid-run 
 Android signing: add repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and
 `ANDROID_KEY_ALIAS`. Without them the APK is signed with a throwaway key, so each new build has to be
 uninstalled before installing the next.
+
+### In-app updates
+
+Installed copies check for a new version once a day (and from **Check for updates** at the bottom of the
+sidebar). They read `latest.json` from the newest *published* release, so nothing changes for users until
+you publish a draft.
+
+- **Desktop** (Windows, macOS, Linux): the app downloads the update for its own installer type, checks its
+  signature, installs it over itself and restarts. On Windows the installer shows a progress window and
+  needs no clicks. The library and settings are kept.
+- **Android**: the app opens the new release's `.apk` in the browser; opening the download installs it
+  over the existing app, keeping the library. That only works when every release is signed with the same
+  Android key, so set the Android signing secrets above.
+
+The update files are signed with the updater key. Its public half is `plugins.updater.pubkey` in
+`src-tauri/tauri.conf.json`; the private half goes in the repository secret `TAURI_SIGNING_PRIVATE_KEY`
+(the whole contents of the `.key` file; it has no password, so `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` is
+optional). The release workflow refuses to build without it. Keep a backup of the private key somewhere
+safe and never commit it: if it is lost, installed copies can no longer update and have to be reinstalled
+by hand once with a build carrying a new public key.
+
+The workflow builds with `src-tauri/tauri.updater.conf.json`, which turns on the signed update bundles
+(`.sig` files next to the installers, plus `Better Bookshelf.app.tar.gz` for macOS).
+`scripts/update-manifest.mjs` turns those into `latest.json`, which is attached with the installers.
+Local `npm run build` builds skip all of this and need no key.
+
+Copies installed from v0.1.0 predate the updater: they need to install the first release that has it by
+hand once.

@@ -9,3 +9,4 @@ src-tauri/target
 *.jks
 *.keystore
 keystore.properties
+*.key

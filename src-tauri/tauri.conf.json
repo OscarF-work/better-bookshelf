@@ -55,5 +55,12 @@
       { "ext": ["fb2"], "description": "FictionBook" },
       { "ext": ["cbz"], "description": "Comic book archive" }
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDk4OEFFQ0M5OEJBQjU5NzYKUldSMldhdUx5ZXlLbUd1RE5kZFJtbGk1Q1VncUJ4ZDluclpYbHVTV2tkam4xbjdHTk9IVlA3bWMK",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
   }
 }

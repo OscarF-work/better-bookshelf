@@ -95,10 +95,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf rpm
       - run: npm ci
+      # The in-app updater only installs bundles signed with this key (its
+      # public half is in tauri.conf.json), so a release can't go out without it.
+      - name: Check the updater signing key is set
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != true ]; then
+            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY repository secret (see README, Releases)."; exit 1
+          fi
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
         id: tauri
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          args: ${{ matrix.args }}
+          # Adds the signed update bundles (and their .sig files) to the build.
+          args: ${{ matrix.args }} --config src-tauri/tauri.updater.conf.json
       - name: Collect installers
         shell: bash
         env:
@@ -107,8 +121,14 @@ jobs:
           mkdir -p dist
           node -e 'for (const p of JSON.parse(process.env.PATHS)) console.log(p)' |
             while IFS= read -r p; do
-              # Skip the bare .app folder; the .dmg carries it.
+              # Skip the bare .app folder; the .dmg carries it. Its updater
+              # bundle is the .app.tar.gz beside it.
               if [ -f "$p" ]; then cp "$p" dist/; fi
+              if [ -d "$p" ] && [ -f "$p.tar.gz" ]; then cp "$p.tar.gz" dist/; fi
+              # Updater signatures sit next to the bundle they sign.
+              for f in "$p.sig" "$p.tar.gz.sig"; do
+                if [ -f "$f" ]; then cp "$f" dist/; fi
+              done
             done
           ls -la dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -205,6 +225,10 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Write the update manifest
+        env:
+          GH_REPO: ${{ github.repository }}
+        run: node scripts/update-manifest.mjs dist
       - name: Attach installers to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

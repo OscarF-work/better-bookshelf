@@ -21,6 +21,10 @@
       <nav id="tag-shelves"></nav>
       <h2 class="sidebar-section">Find books</h2>
       <nav id="source-shelves"></nav>
+      <div id="app-about">
+        <span id="app-version"></span>
+        <button id="check-updates" class="link-btn">Check for updates</button>
+      </div>
     </aside>
 
     <main id="library-main">
@@ -42,6 +46,13 @@
       </header>
 
       <div id="import-status" hidden></div>
+      <div id="update-bar" role="status" hidden>
+        <span id="update-text"></span>
+        <span class="update-actions">
+          <button id="update-later">Later</button>
+          <button id="update-go" class="primary"></button>
+        </span>
+      </div>
       <div id="library-scroll">
         <div class="shelf-head">
           <h1 id="shelf-title">All books</h1>
