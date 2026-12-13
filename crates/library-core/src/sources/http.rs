@@ -258,8 +258,12 @@ pub fn get_feed(url: &str, auth: Option<&(String, String)>, policy: Policy) -> R
 }
 
 /// Fetch a small image. Returns (content type, bytes).
-pub fn get_image(url: &str, policy: Policy) -> Result<(String, Vec<u8>)> {
-    let resp = request(url, None, "image/*", policy, Duration::from_secs(30))?;
+pub fn get_image(
+    url: &str,
+    auth: Option<&(String, String)>,
+    policy: Policy,
+) -> Result<(String, Vec<u8>)> {
+    let resp = request(url, auth, "image/*", policy, Duration::from_secs(30))?;
     let r = read_limited(resp, MAX_THUMB_BYTES)?;
     let ct = r.content_type.to_ascii_lowercase();
     if !matches!(

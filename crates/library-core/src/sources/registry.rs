@@ -341,9 +341,11 @@ impl SourceRegistry {
     /// Fetch a cover thumbnail through the same network rules as the catalog,
     /// so the UI never loads remote images itself. Returns a data: URL.
     pub fn thumbnail(&self, id: &str, url: &str) -> Result<String> {
-        let (_, _, root) = self.ready(id)?;
+        let (m, vals, root) = self.ready(id)?;
         check_http(url)?;
-        let (ct, bytes) = http::get_image(url, Self::policy(&root))?;
+        // Covers on the catalog's own server may need its login (e.g. Calibre).
+        let auth = Self::auth_for(&m, &vals, &root, url);
+        let (ct, bytes) = http::get_image(url, auth.as_ref(), Self::policy(&root))?;
         Ok(format!(
             "data:{ct};base64,{}",
             manifest::base64_encode(&bytes)
