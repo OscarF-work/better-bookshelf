@@ -1,0 +1,282 @@
+import { api, isAndroid } from './api.js'
+import { $, $$, h, toast, debounce, coverColor, pct, prefs } from './util.js'
+
+const FORMAT_LABELS = {
+  epub: 'EPUB', pdf: 'PDF', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', fbz: 'FB2 (zip)',
+  cbz: 'Comics (CBZ)', cbr: 'Comics (CBR)', txt: 'Text',
+}
+
+const state = {
+  shelf: 'all', // 'all' | 'reading' | 'format:epub' | 'tag:x'
+  search: '',
+  sort: prefs.get('sort', 'recently_added'),
+  layout: prefs.get('layout', 'grid'),
+  books: [],
+  selected: null,
+  extensions: [],
+}
+
+let onOpenBook = () => {}
+
+export async function initLibrary({ openBook }) {
+  onOpenBook = openBook
+  const info = await api.info()
+  state.extensions = info.extensions
+
+  $('#sort').value = state.sort
+  setLayout(state.layout)
+
+  $('#search').addEventListener('input', debounce(e => {
+    state.search = e.target.value
+    refresh()
+  }, 150))
+  $('#sort').addEventListener('change', e => {
+    state.sort = e.target.value
+    prefs.set('sort', state.sort)
+    refresh()
+  })
+  $('#layout-grid').onclick = () => setLayout('grid')
+  $('#layout-list').onclick = () => setLayout('list')
+  $('#import-files').onclick = importFiles
+  $('#empty-import').onclick = importFiles
+  $('#import-folder').onclick = importFolder
+  $('#details-close').onclick = closeDetails
+  $('#menu-btn').onclick = () => $('#sidebar').classList.toggle('open')
+  $('#shelves').addEventListener('click', e => {
+    const b = e.target.closest('[data-shelf]')
+    if (b) selectShelf(b.dataset.shelf)
+  })
+
+  api.onImportProgress(({ done, total, title }) => {
+    const el = $('#import-status')
+    el.hidden = done >= total
+    el.textContent = `Importing ${done} of ${total}${title ? ` · ${title}` : ''}`
+  })
+
+  // Desktop drag & drop of files and folders.
+  api.onDragDrop(async p => {
+    const main = $('#library-main')
+    if (p.type === 'enter' || p.type === 'over') main.classList.add('dragging')
+    else main.classList.remove('dragging')
+    if (p.type === 'drop' && p.paths?.length && !$('#library-view').hidden) {
+      report(await api.importPaths(p.paths))
+    }
+  }).catch(() => {})
+
+  await refresh()
+}
+
+function setLayout(layout) {
+  state.layout = layout
+  prefs.set('layout', layout)
+  $('#books').className = layout
+  $('#layout-grid').classList.toggle('active', layout === 'grid')
+  $('#layout-list').classList.toggle('active', layout === 'list')
+}
+
+function selectShelf(shelf) {
+  state.shelf = shelf
+  $$('.shelf').forEach(b => b.classList.toggle('active', b.dataset.shelf === shelf))
+  $('#sidebar').classList.remove('open')
+  refresh()
+}
+
+function currentQuery() {
+  const q = { search: state.search || null, sort: state.sort, format: null, tag: null }
+  if (state.shelf === 'reading') q.sort = 'recently_opened'
+  if (state.shelf.startsWith('format:')) q.format = state.shelf.slice(7)
+  if (state.shelf.startsWith('tag:')) q.tag = state.shelf.slice(4)
+  return q
+}
+
+export async function refresh() {
+  try {
+    let books = await api.listBooks(currentQuery())
+    if (state.shelf === 'reading') books = books.filter(b => b.last_opened_at && (b.progress?.fraction ?? 0) < 0.99)
+    state.books = books
+    renderBooks()
+    await renderShelves()
+  } catch (e) {
+    toast(`Could not load library: ${e}`)
+  }
+}
+
+async function renderShelves() {
+  const all = state.search || state.shelf !== 'all' ? await api.listBooks({}) : state.books
+  const counts = {}
+  for (const b of all) counts[b.format] = (counts[b.format] ?? 0) + 1
+  const fmt = $('#format-shelves')
+  fmt.replaceChildren(...Object.keys(FORMAT_LABELS).filter(f => counts[f]).map(f =>
+    shelfButton(`format:${f}`, FORMAT_LABELS[f], counts[f])))
+  const tags = await api.allTags()
+  $('#tag-shelves').replaceChildren(...tags.map(([t, n]) => shelfButton(`tag:${t}`, t, n)))
+  if (!tags.length) $('#tag-shelves').append(h('div', { class: 'shelf', style: { color: 'var(--muted)', cursor: 'default' } }, 'No tags yet'))
+}
+
+function shelfButton(shelf, label, count) {
+  return h('button', {
+    class: `shelf${state.shelf === shelf ? ' active' : ''}`,
+    'data-shelf': shelf,
+    onclick: () => selectShelf(shelf),
+  }, h('span', {}, label), h('span', { class: 'count' }, count))
+}
+
+function coverEl(book) {
+  const cover = h('div', { class: 'cover' })
+  if (book.cover_path) {
+    const img = h('img', { src: api.fileUrl(book.cover_path), loading: 'lazy', alt: '' })
+    img.onerror = () => img.replaceWith(placeholder(book))
+    cover.append(img)
+  } else {
+    cover.append(placeholder(book))
+  }
+  cover.append(h('span', { class: 'badge' }, book.format))
+  const f = book.progress?.fraction
+  if (f > 0) cover.append(h('div', { class: 'progress' }, h('i', { style: { width: pct(f) } })))
+  return cover
+}
+
+function placeholder(book) {
+  return h('div', { class: 'placeholder', style: { background: coverColor(book.title + book.authors.join()) } },
+    h('div', { class: 't' }, book.title),
+    h('div', { class: 'a' }, book.authors.join(', ')))
+}
+
+function renderBooks() {
+  const list = $('#books')
+  const empty = !state.books.length && !state.search && state.shelf === 'all'
+  $('#empty').hidden = !empty
+  list.hidden = empty
+  list.replaceChildren(...state.books.map(book => h('button', {
+    class: 'card',
+    title: book.title,
+    onclick: () => (state.layout === 'grid' && !isAndroid ? showDetails(book.id) : onOpenBook(book)),
+    oncontextmenu: e => { e.preventDefault(); showDetails(book.id) },
+    ondblclick: () => onOpenBook(book),
+  },
+  coverEl(book),
+  h('div', { class: 'meta' },
+    h('div', { class: 'title' }, book.title),
+    h('div', { class: 'author' }, book.authors.join(', ') || 'Unknown author')),
+  h('span', { class: 'fmt' }, book.format),
+  h('span', { class: 'pct' }, book.progress ? pct(book.progress.fraction) : ''))))
+  if (!state.books.length && !empty) list.append(h('p', { style: { color: 'var(--muted)' } }, 'No books match.'))
+}
+
+async function showDetails(id) {
+  const book = await api.getBook(id)
+  state.selected = book
+  const body = $('#details-body')
+  const fmtSize = n => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`
+  body.replaceChildren(
+    h('div', { class: 'big-cover' }, coverEl(book)),
+    h('h2', {}, book.title),
+    h('div', { class: 'by' }, book.authors.join(', ') || 'Unknown author'),
+    h('div', { class: 'actions' },
+      h('button', { class: 'primary', onclick: () => onOpenBook(book) }, book.progress ? `Continue · ${pct(book.progress.fraction)}` : 'Read'),
+      h('button', { onclick: () => editDetails(book) }, 'Edit')),
+    book.description ? h('p', { class: 'desc' }, book.description) : null,
+    h('dl', {},
+      book.series ? [h('dt', {}, 'Series'), h('dd', {}, `${book.series}${book.series_index != null ? ` #${book.series_index}` : ''}`)] : null,
+      book.publisher ? [h('dt', {}, 'Publisher'), h('dd', {}, book.publisher)] : null,
+      book.language ? [h('dt', {}, 'Language'), h('dd', {}, book.language)] : null,
+      book.tags.length ? [h('dt', {}, 'Tags'), h('dd', {}, book.tags.join(', '))] : null,
+      h('dt', {}, 'Format'), h('dd', {}, `${book.format.toUpperCase()} · ${fmtSize(book.file_size)}`),
+      h('dt', {}, 'Added'), h('dd', {}, new Date(book.added_at).toLocaleDateString())),
+    h('p', {}, h('button', { class: 'danger', onclick: () => removeBook(book) }, 'Remove from library')),
+  )
+  $('#details').hidden = false
+}
+
+function editDetails(book) {
+  const field = (label, name, value, tag = 'input') => h('label', {}, label,
+    tag === 'textarea' ? h('textarea', { name }, value ?? '') : h('input', { name, value: value ?? '' }))
+  const form = h('form', {
+    onsubmit: async e => {
+      e.preventDefault()
+      const d = new FormData(form)
+      const list = s => s.split(',').map(x => x.trim()).filter(Boolean)
+      const idx = d.get('series_index').trim()
+      await api.updateMetadata(book.id, {
+        title: d.get('title').trim() || book.title,
+        authors: list(d.get('authors')),
+        series: d.get('series'),
+        series_index: idx ? Number(idx) : null,
+        publisher: d.get('publisher'),
+        language: d.get('language'),
+        description: d.get('description'),
+        tags: list(d.get('tags')),
+      })
+      toast('Saved')
+      await refresh()
+      showDetails(book.id)
+    },
+  },
+  field('Title', 'title', book.title),
+  field('Authors (comma separated)', 'authors', book.authors.join(', ')),
+  field('Series', 'series', book.series),
+  field('Number in series', 'series_index', book.series_index),
+  field('Tags (comma separated)', 'tags', book.tags.join(', ')),
+  field('Publisher', 'publisher', book.publisher),
+  field('Language', 'language', book.language),
+  field('Description', 'description', book.description, 'textarea'),
+  h('div', { class: 'actions' },
+    h('button', { class: 'primary', type: 'submit' }, 'Save'),
+    h('button', { type: 'button', onclick: () => showDetails(book.id) }, 'Cancel')))
+  $('#details-body').replaceChildren(h('h2', {}, 'Edit details'), form)
+}
+
+async function removeBook(book) {
+  if (!(await api.confirm(`Remove "${book.title}" and delete its file from the library folder?`, 'Remove book'))) return
+  await api.deleteBook(book.id)
+  closeDetails()
+  toast('Removed')
+  refresh()
+}
+
+function closeDetails() {
+  $('#details').hidden = true
+  state.selected = null
+}
+
+async function importFiles() {
+  const picked = await api.pickFiles(state.extensions)
+  if (!picked) return
+  const paths = Array.isArray(picked) ? picked : [picked]
+  // Android returns content:// URIs that Rust can't open directly.
+  const content = paths.filter(p => p.startsWith('content://'))
+  const plain = paths.filter(p => !p.startsWith('content://'))
+  const results = plain.length ? await api.importPaths(plain) : []
+  for (const [i, uri] of content.entries()) {
+    $('#import-status').hidden = false
+    $('#import-status').textContent = `Importing ${i + 1} of ${content.length}`
+    try {
+      const bytes = await api.readFile(uri)
+      const name = decodeURIComponent(uri.split('/').pop().split(':').pop()) || 'book'
+      results.push(await api.importBytes(name, bytes))
+    } catch (e) {
+      results.push({ status: 'failed', path: uri, error: String(e) })
+    }
+  }
+  $('#import-status').hidden = true
+  report(results)
+}
+
+async function importFolder() {
+  const dir = await api.pickFolder()
+  if (dir) report(await api.importPaths([dir]))
+}
+
+function report(results) {
+  const added = results.filter(r => r.status === 'added').length
+  const dup = results.filter(r => r.status === 'duplicate').length
+  const failed = results.filter(r => r.status === 'failed')
+  const parts = [`Added ${added} book${added === 1 ? '' : 's'}`]
+  if (dup) parts.push(`${dup} already in library`)
+  if (failed.length) {
+    parts.push(`${failed.length} failed`)
+    console.warn('Import failures', failed)
+  }
+  toast(parts.join(' · '), failed.length ? 6000 : 3500)
+  refresh()
+}

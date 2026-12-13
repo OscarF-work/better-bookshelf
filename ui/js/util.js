@@ -1,0 +1,59 @@
+export const $ = (sel, root = document) => root.querySelector(sel)
+export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)]
+
+export function h(tag, attrs = {}, ...children) {
+  const el = document.createElement(tag)
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue
+    if (k === 'class') el.className = v
+    else if (k.startsWith('on')) el.addEventListener(k.slice(2), v)
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v)
+    else el.setAttribute(k, v === true ? '' : v)
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue
+    el.append(c instanceof Node ? c : document.createTextNode(String(c)))
+  }
+  return el
+}
+
+let toastTimer
+export function toast(msg, ms = 3500) {
+  const t = $('#toast')
+  t.textContent = msg
+  t.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (t.hidden = true), ms)
+}
+
+export function debounce(fn, ms) {
+  let t
+  return (...a) => {
+    clearTimeout(t)
+    t = setTimeout(() => fn(...a), ms)
+  }
+}
+
+// Deterministic pleasant colour for placeholder covers.
+export function coverColor(seed) {
+  let x = 0
+  for (const c of seed) x = (x * 31 + c.charCodeAt(0)) >>> 0
+  const hues = [12, 28, 160, 190, 215, 250, 280, 330]
+  return `hsl(${hues[x % hues.length]} 35% 32%)`
+}
+
+export const pct = f => `${Math.round((f ?? 0) * 100)}%`
+
+export const prefs = {
+  get(key, fallback) {
+    try {
+      const v = localStorage.getItem(key)
+      return v == null ? fallback : JSON.parse(v)
+    } catch {
+      return fallback
+    }
+  },
+  set(key, value) {
+    localStorage.setItem(key, JSON.stringify(value))
+  },
+}

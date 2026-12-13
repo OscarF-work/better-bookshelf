@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Library</title>
+  <link rel="stylesheet" href="css/app.css" />
+</head>
+<body>
+  <!-- Library view -->
+  <div id="library-view" class="view">
+    <aside id="sidebar">
+      <div class="brand">Library</div>
+      <nav id="shelves">
+        <button class="shelf active" data-shelf="all">All books</button>
+        <button class="shelf" data-shelf="reading">Continue reading</button>
+      </nav>
+      <div class="sidebar-section">Formats</div>
+      <nav id="format-shelves"></nav>
+      <div class="sidebar-section">Tags</div>
+      <nav id="tag-shelves"></nav>
+    </aside>
+
+    <main id="library-main">
+      <header class="toolbar">
+        <button id="menu-btn" class="icon-btn only-narrow" aria-label="Menu">☰</button>
+        <input id="search" type="search" placeholder="Search title, author, series, tag…" autocomplete="off" />
+        <select id="sort" aria-label="Sort">
+          <option value="recently_added">Recently added</option>
+          <option value="recently_opened">Recently read</option>
+          <option value="title">Title</option>
+          <option value="author">Author</option>
+        </select>
+        <div class="seg" role="group" aria-label="Layout">
+          <button id="layout-grid" class="active" aria-label="Grid">▦</button>
+          <button id="layout-list" aria-label="List">☰</button>
+        </div>
+        <button id="import-files" class="primary">Add books</button>
+        <button id="import-folder" class="only-wide">Add folder</button>
+      </header>
+
+      <div id="import-status" hidden></div>
+      <section id="books" class="grid"></section>
+      <div id="empty" hidden>
+        <h2>Your library is empty</h2>
+        <p>Add EPUB, PDF, MOBI, AZW3, FB2, CBZ or TXT files, or drop them here.</p>
+        <button id="empty-import" class="primary">Add books</button>
+      </div>
+    </main>
+
+    <aside id="details" hidden>
+      <button id="details-close" class="icon-btn" aria-label="Close">✕</button>
+      <div id="details-body"></div>
+    </aside>
+  </div>
+
+  <!-- Reader view -->
+  <div id="reader-view" class="view" hidden>
+    <header id="reader-bar" class="reader-chrome">
+      <button id="reader-back" class="icon-btn" aria-label="Back to library">←</button>
+      <button id="reader-toc-btn" class="icon-btn" aria-label="Contents">☰</button>
+      <div id="reader-title"></div>
+      <button id="reader-search-btn" class="icon-btn" aria-label="Search">⌕</button>
+      <button id="reader-settings-btn" class="icon-btn" aria-label="Appearance">Aa</button>
+    </header>
+
+    <div id="reader-stage">
+      <div id="reader-container"></div>
+      <button class="page-zone left" id="zone-prev" aria-label="Previous page"></button>
+      <button class="page-zone right" id="zone-next" aria-label="Next page"></button>
+    </div>
+
+    <footer id="reader-footer" class="reader-chrome">
+      <span id="reader-chapter"></span>
+      <input id="reader-progress" type="range" min="0" max="1" step="any" value="0" />
+      <span id="reader-percent">0%</span>
+    </footer>
+
+    <aside id="toc-panel" class="panel left" hidden>
+      <h3>Contents</h3>
+      <nav id="toc"></nav>
+    </aside>
+
+    <aside id="search-panel" class="panel right" hidden>
+      <input id="reader-search" type="search" placeholder="Search in book" />
+      <div id="search-results"></div>
+    </aside>
+
+    <aside id="settings-panel" class="panel right" hidden>
+      <h3>Appearance</h3>
+      <label>Theme
+        <div class="seg" id="theme-seg">
+          <button data-theme="light">Light</button>
+          <button data-theme="sepia">Sepia</button>
+          <button data-theme="dark">Dark</button>
+          <button data-theme="black">Black</button>
+        </div>
+      </label>
+      <label>Font
+        <select id="set-font">
+          <option value="">Publisher default</option>
+          <option value="Georgia, 'Iowan Old Style', 'Palatino Linotype', serif">Serif</option>
+          <option value="system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif">Sans</option>
+          <option value="'Atkinson Hyperlegible', Verdana, sans-serif">Legible</option>
+          <option value="ui-monospace, 'Cascadia Code', Menlo, monospace">Mono</option>
+        </select>
+      </label>
+      <label>Size <span id="size-val"></span>
+        <input id="set-size" type="range" min="12" max="32" step="1" />
+      </label>
+      <label>Line spacing <span id="lh-val"></span>
+        <input id="set-lh" type="range" min="1.1" max="2.2" step="0.05" />
+      </label>
+      <label>Page width <span id="width-val"></span>
+        <input id="set-width" type="range" min="480" max="1200" step="20" />
+      </label>
+      <label>Margins <span id="margin-val"></span>
+        <input id="set-margin" type="range" min="0" max="120" step="4" />
+      </label>
+      <label class="row"><input id="set-justify" type="checkbox" /> Justify text</label>
+      <label class="row"><input id="set-hyphen" type="checkbox" /> Hyphenation</label>
+      <label class="row"><input id="set-scrolled" type="checkbox" /> Scroll instead of pages</label>
+      <label class="row"><input id="set-spread" type="checkbox" /> Two pages on wide screens</label>
+    </aside>
+  </div>
+
+  <div id="toast" hidden></div>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>
