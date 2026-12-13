@@ -58,14 +58,21 @@ from people you trust, and only use catalogs you have the right to download from
   including across redirects. Links to other servers are fetched without them.
 - A login is never sent over plain `http://` to the internet. Plain `http` with a login
   only works for servers on your own network, like a home Calibre server.
-- A source can reach your local network only if its catalog address is itself on your
-  local network. A public catalog can't point the app at `localhost` or `192.168.x.x`.
+- A source can reach your local network only if its catalog address is written as a
+  local address: a private IP such as `192.168.1.10`, or a local-only name ending in
+  `.local`, `.lan`, `.home.arpa` or `.internal`. Every other source is checked on the
+  exact addresses it connects to, so a public catalog (or a link or redirect inside
+  it, or a cover image) can't reach `localhost` or other devices on your network.
+- Cover thumbnails are fetched by the app under the same rules, not by the page.
 - `password` settings can only be used in `auth`, never inside `catalog` or `search`
-  addresses. Search templates that a catalog advertises itself only receive the search
-  terms, never your settings.
-- Installing a new version of an extension that changes its addresses, its `auth`, or
-  turns a password field into a plain one clears the saved settings, so you re-enter them.
-- Catalog pages are limited to 8 MB and 2 minutes, downloads to 512 MB and 30 minutes.
+  addresses. This protection depends on the field being declared `password`. Search
+  templates that a catalog advertises itself only receive the search terms, never your
+  settings.
+- Saved settings carry over to a new version of an extension only if it keeps the same
+  addresses and `auth` and keeps its password fields as passwords. Otherwise they are
+  cleared and you enter them again.
+- Catalog pages are limited to 8 MB and 2 minutes, downloads to 512 MB and 30 minutes,
+  counted across redirects.
 - Downloaded files go through the normal import, so only supported book formats are added.
 - Settings are stored in `Library/sources/settings.json` in the app's data folder
   (readable only by your user on Linux and macOS). They are not encrypted, so anyone

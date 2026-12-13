@@ -15,12 +15,16 @@ Please report security issues privately through GitHub's
 - **Online sources** follow the rules in
   [docs/source-extensions.md](docs/source-extensions.md#safety-rules-the-app-enforces):
   credentials stay on the catalog's own server and never travel over plain HTTP to the
-  internet, public catalogs can't reach your local network, and extensions are data only.
+  internet, sources that aren't set up as local can't reach your local network (checked
+  on the addresses actually connected to, including redirects and cover images), and
+  extensions are data only.
 
 ## Known limitations
 
 - Source logins and API keys are stored unencrypted in the app's data folder, protected
   only by your user account's file permissions.
+- A source you set up with a local address (for example a home server) can reach any
+  address, local or public. Only add local sources you trust.
 - The app's own UI passes file paths from the file picker and drag and drop to the
   native side. A script injected into the UI could ask it to import other files.
   The Content Security Policy is the defence here.

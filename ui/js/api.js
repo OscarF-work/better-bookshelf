@@ -31,6 +31,7 @@ export const api = {
   sourceBrowse: (id, url) => invoke('source_browse', { id, url: url ?? null }),
   sourceSearch: (id, query) => invoke('source_search', { id, query }),
   sourceDownload: (id, url, title, mime) => invoke('source_download', { id, url, title, mime }),
+  sourceThumbnail: (id, url) => invoke('source_thumbnail', { id, url }),
   pickManifest: () => T.dialog.open({ multiple: false, filters: isAndroidUA() ? undefined : [{ name: 'Source extension', extensions: ['json'] }] }),
   confirm: (msg, title) => T.dialog.ask(msg, { title, kind: 'warning' }),
 }

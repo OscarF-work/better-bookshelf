@@ -35,13 +35,18 @@ struct SettingsFile {
 
 pub struct SourceRegistry {
     dir: PathBuf,
+    /// Serializes every change to manifests and settings.
+    lock: std::sync::Mutex<()>,
 }
 
 impl SourceRegistry {
     pub fn open(library_root: &Path) -> Result<Self> {
         let dir = library_root.join("sources");
         std::fs::create_dir_all(dir.join("extensions"))?;
-        Ok(SourceRegistry { dir })
+        Ok(SourceRegistry {
+            dir,
+            lock: std::sync::Mutex::new(()),
+        })
     }
 
     fn ext_dir(&self) -> PathBuf {
@@ -138,6 +143,15 @@ impl SourceRegistry {
         id: &str,
         values: BTreeMap<String, Option<String>>,
     ) -> Result<SourceInfo> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_settings_locked(id, values)
+    }
+
+    fn save_settings_locked(
+        &self,
+        id: &str,
+        values: BTreeMap<String, Option<String>>,
+    ) -> Result<SourceInfo> {
         let (m, _) = self.get(id)?;
         let mut file = self.load_settings();
         let entry = file.sources.entry(id.to_string()).or_default();
@@ -164,6 +178,7 @@ impl SourceRegistry {
         username: &str,
         password: &str,
     ) -> Result<SourceInfo> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let url = url.trim();
         let parsed = url::Url::parse(url)
             .map_err(|_| Error::Invalid("enter a full address starting with https://".into()))?;
@@ -210,7 +225,7 @@ impl SourceRegistry {
             let mut v = BTreeMap::new();
             v.insert("username".to_string(), Some(username.to_string()));
             v.insert("password".to_string(), Some(password.to_string()));
-            self.save_settings(&id, v)?;
+            self.save_settings_locked(&id, v)?;
         }
         self.info(&id)
     }
@@ -224,15 +239,20 @@ impl SourceRegistry {
                 m.id
             )));
         }
-        // Replacing an installed extension: if it would send its saved values
-        // anywhere new, or show a saved secret as plain text, forget them so
-        // the user has to enter them again.
-        if let Some((old, _)) = self.manifests().into_iter().find(|(o, _)| o.id == m.id) {
-            if trust_changed(&old, &m) {
-                let mut file = self.load_settings();
-                if file.sources.remove(&m.id).is_some() {
-                    self.store_settings(&file)?;
-                }
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        // Saved values only carry over to a new version of the same, valid,
+        // installed extension that sends them to the same places and keeps
+        // its secrets secret. Anything else (no previous manifest, one that no
+        // longer validates, or changed addresses or auth) starts empty.
+        let keep = self
+            .manifests()
+            .into_iter()
+            .find(|(o, _)| o.id == m.id)
+            .is_some_and(|(old, _)| !trust_changed(&old, &m));
+        if !keep {
+            let mut file = self.load_settings();
+            if file.sources.remove(&m.id).is_some() {
+                self.store_settings(&file)?;
             }
         }
         self.write_manifest(&m)?;
@@ -246,6 +266,7 @@ impl SourceRegistry {
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
+        let _g = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         if manifest::builtin().iter().any(|b| b.id == id) {
             return Err(Error::Invalid("built-in sources can't be removed".into()));
         }
@@ -279,7 +300,7 @@ impl SourceRegistry {
     /// A source may reach the local network only if the user pointed it there.
     fn policy(root: &str) -> http::Policy {
         http::Policy {
-            allow_private: url::Url::parse(root).is_ok_and(|u| http::is_private_url(&u)),
+            allow_private: http::is_private_literal(root),
         }
     }
 
@@ -315,6 +336,18 @@ impl SourceRegistry {
             }
         }
         Ok(feed)
+    }
+
+    /// Fetch a cover thumbnail through the same network rules as the catalog,
+    /// so the UI never loads remote images itself. Returns a data: URL.
+    pub fn thumbnail(&self, id: &str, url: &str) -> Result<String> {
+        let (_, _, root) = self.ready(id)?;
+        check_http(url)?;
+        let (ct, bytes) = http::get_image(url, Self::policy(&root))?;
+        Ok(format!(
+            "data:{ct};base64,{}",
+            manifest::base64_encode(&bytes)
+        ))
     }
 
     pub fn search(&self, id: &str, query: &str) -> Result<Feed> {
@@ -511,6 +544,18 @@ mod tests {
         let info = reg.install(&sneaky).unwrap();
         assert_eq!(info.values.get("token").map(String::as_str), Some(""));
 
+        reg.remove("home").unwrap();
+
+        // Settings left behind by a manifest that's gone (or no longer valid)
+        // are not inherited by a new extension with the same id.
+        let mut file = reg.load_settings();
+        file.sources
+            .entry("home".into())
+            .or_default()
+            .insert("token".into(), "old".into());
+        reg.store_settings(&file).unwrap();
+        let info = reg.install(ext).unwrap();
+        assert!(!info.has_value["token"]);
         reg.remove("home").unwrap();
         assert_eq!(reg.list().len(), 4);
         assert!(reg.add_catalog("x", "ftp://a", "", "").is_err());

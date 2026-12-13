@@ -142,14 +142,34 @@ function currentQuery() {
   return last?.kind === 'search' ? last.query : ''
 }
 
+// Thumbnails are fetched by the app's native client (which applies the
+// source's network rules) and shown as data: URLs, a few at a time.
+const thumbQueue = []
+let thumbsActive = 0
+function loadThumb(box, url) {
+  const sourceId = st.current?.id
+  thumbQueue.push(async () => {
+    if (!box.isConnected || st.current?.id !== sourceId) return
+    try {
+      const src = await api.sourceThumbnail(sourceId, url)
+      if (box.isConnected) box.append(h('img', { src, alt: '' }))
+    } catch { /* no thumbnail */ }
+  })
+  // Rows are attached to the page after they're built; start on the next tick.
+  setTimeout(pumpThumbs)
+}
+function pumpThumbs() {
+  while (thumbsActive < 4 && thumbQueue.length) {
+    const job = thumbQueue.shift()
+    thumbsActive++
+    job().finally(() => { thumbsActive--; pumpThumbs() })
+  }
+}
+
 function entryRow(entry) {
   const isNav = !entry.acquisitions.length && entry.navigation
   const thumb = h('div', { class: isNav ? 'src-thumb nav' : 'src-thumb' })
-  if (entry.thumbnail) {
-    const img = h('img', { src: entry.thumbnail, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' })
-    img.onerror = () => img.remove()
-    thumb.append(img)
-  }
+  if (entry.thumbnail) loadThumb(thumb, entry.thumbnail)
   const free = entry.acquisitions.filter(a => a.open)
   const best = free.find(a => a.format) ?? null
   const action = best

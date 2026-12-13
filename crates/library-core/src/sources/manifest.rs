@@ -196,7 +196,10 @@ impl SourceManifest {
                 }
                 Some((
                     "Authorization".into(),
-                    format!("Basic {}", base64(format!("{user}:{pass}").as_bytes())),
+                    format!(
+                        "Basic {}",
+                        base64_encode(format!("{user}:{pass}").as_bytes())
+                    ),
                 ))
             }
             Auth::Header { name, value } => {
@@ -268,7 +271,7 @@ pub fn fill(template: &str, values: &Settings, query: Option<&str>, in_url: bool
     out
 }
 
-fn base64(data: &[u8]) -> String {
+pub fn base64_encode(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
@@ -413,8 +416,8 @@ mod tests {
         s.insert("email".into(), "me@example.com".into());
         let (k, v) = m.auth_header(&s).unwrap();
         assert_eq!(k, "Authorization");
-        assert_eq!(v, format!("Basic {}", base64(b"me@example.com:")));
-        assert_eq!(base64(b"hi"), "aGk=");
+        assert_eq!(v, format!("Basic {}", base64_encode(b"me@example.com:")));
+        assert_eq!(base64_encode(b"hi"), "aGk=");
     }
 
     #[test]

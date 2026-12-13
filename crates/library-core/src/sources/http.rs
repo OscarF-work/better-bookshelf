@@ -1,8 +1,9 @@
 //! Minimal HTTP client for catalogs and downloads.
 
 use std::io::Read;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 
@@ -12,19 +13,47 @@ pub const MAX_FEED_BYTES: u64 = 8 * 1024 * 1024;
 /// Largest book we will download.
 pub const MAX_BOOK_BYTES: u64 = 512 * 1024 * 1024;
 
-/// Whole-request deadlines, including reading the body.
+/// Whole-request deadlines, across all redirects, including reading the body.
 const FEED_DEADLINE: Duration = Duration::from_secs(120);
 const BOOK_DEADLINE: Duration = Duration::from_secs(30 * 60);
+/// Largest cover thumbnail we will fetch.
+pub const MAX_THUMB_BYTES: u64 = 2 * 1024 * 1024;
 
-fn agent(deadline: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+/// An agent whose DNS resolver drops non-public addresses unless the policy
+/// allows them. The connection uses exactly the addresses that were checked,
+/// so a hostname can't pass the check and then resolve somewhere else.
+fn agent(policy: Policy, deadline: Instant) -> Result<ureq::Agent> {
+    let left = deadline
+        .checked_duration_since(Instant::now())
+        .filter(|d| !d.is_zero())
+        .ok_or_else(|| Error::Network("the server took too long to answer".into()))?;
+    Ok(ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(60))
-        .timeout(deadline)
+        .timeout(left)
         .user_agent(USER_AGENT)
         .redirects(0)
-        .build()
+        .resolver(move |netloc: &str| vet(netloc, policy))
+        .build())
 }
+
+/// Resolve a host:port and keep only the addresses the policy allows.
+fn vet(netloc: &str, policy: Policy) -> std::io::Result<Vec<SocketAddr>> {
+    let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.collect();
+    if policy.allow_private {
+        return Ok(addrs);
+    }
+    let public: Vec<SocketAddr> = addrs
+        .into_iter()
+        .filter(|a| !is_private_ip(a.ip()))
+        .collect();
+    if public.is_empty() {
+        return Err(std::io::Error::other(LOCAL_BLOCKED));
+    }
+    Ok(public)
+}
+
+const LOCAL_BLOCKED: &str =
+    "this link points into your local network, which this source isn't allowed to reach";
 
 #[derive(Debug)]
 pub struct Response {
@@ -45,13 +74,13 @@ pub fn same_origin(a: &str, b: &str) -> bool {
 /// Where a request may go.
 #[derive(Debug, Clone, Copy)]
 pub struct Policy {
-    /// Allow loopback and private-network addresses. Only true when the user
-    /// pointed the source itself at such an address (a home server).
+    /// Allow loopback and private-network addresses. Only true when the
+    /// source's own catalog address is literally on the local network.
     pub allow_private: bool,
 }
 
-fn is_private_ip(ip: std::net::IpAddr) -> bool {
-    use std::net::IpAddr;
+/// Anything that isn't a normal public unicast address.
+pub fn is_private_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let o = v.octets();
@@ -60,47 +89,57 @@ fn is_private_ip(ip: std::net::IpAddr) -> bool {
                 || v.is_link_local()
                 || v.is_unspecified()
                 || v.is_broadcast()
-                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || v.is_multicast()
+                || v.is_documentation()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64) // 100.64/10 shared
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0/24
+                || (o[0] == 198 && (o[1] & 0xfe) == 18) // 198.18/15 benchmarking
+                || o[0] >= 240 // reserved
         }
         IpAddr::V6(v) => {
+            let s = v.segments();
+            // Addresses that embed an IPv4 address: judge by the IPv4 part.
             if let Some(v4) = v.to_ipv4_mapped() {
                 return is_private_ip(IpAddr::V4(v4));
             }
-            v.is_loopback()
-                || v.is_unspecified()
-                || (v.segments()[0] & 0xfe00) == 0xfc00
-                || (v.segments()[0] & 0xffc0) == 0xfe80
-        }
-    }
-}
-
-fn local_name(d: &str) -> bool {
-    let d = d.trim_end_matches('.').to_ascii_lowercase();
-    d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local")
-}
-
-/// True when the URL's host is, or resolves to, a loopback or private address.
-pub fn is_private_url(u: &url::Url) -> bool {
-    match u.host() {
-        Some(url::Host::Ipv4(ip)) => is_private_ip(ip.into()),
-        Some(url::Host::Ipv6(ip)) => is_private_ip(ip.into()),
-        Some(url::Host::Domain(d)) => {
-            if local_name(d) {
+            if s[0] == 0x64 && s[1] == 0xff9b {
+                // NAT64 64:ff9b::/96 and 64:ff9b:1::/48
+                let o = v.octets();
+                return is_private_ip(IpAddr::V4([o[12], o[13], o[14], o[15]].into()));
+            }
+            if s[0] == 0x2002 {
+                // 6to4
+                let o = v.octets();
+                return is_private_ip(IpAddr::V4([o[2], o[3], o[4], o[5]].into()));
+            }
+            if s[..6] == [0; 6] {
+                // ::/96 IPv4-compatible, ::1 and ::
                 return true;
             }
-            use std::net::ToSocketAddrs;
-            let port = u.port_or_known_default().unwrap_or(80);
-            match (d, port).to_socket_addrs() {
-                Ok(mut addrs) => addrs.any(|a| is_private_ip(a.ip())),
-                // Unresolvable: the request will fail anyway.
-                Err(_) => false,
-            }
+            v.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00 // unique local
+                || (s[0] & 0xffc0) == 0xfe80 // link local
+                || (s[0] & 0xffc0) == 0xfec0 // site local
+                || (s[0] == 0x2001 && s[1] < 0x200) // Teredo, ORCHID, benchmarking
+                || (s[0] == 0x2001 && s[1] == 0xdb8) // documentation
+                || s[0] == 0x100 && s[1..4] == [0; 3] // discard
         }
-        None => true,
     }
 }
 
-/// Cheap check without DNS, for links the UI loads itself (thumbnails).
+/// Host names that only exist on a local network.
+fn local_name(d: &str) -> bool {
+    let d = d.trim_end_matches('.').to_ascii_lowercase();
+    d == "localhost"
+        || [".localhost", ".local", ".lan", ".home.arpa", ".internal"]
+            .iter()
+            .any(|s| d.ends_with(s))
+}
+
+/// True when the address is written as a local-network host: a private IP
+/// literal or a local-only name. No DNS lookup, so the answer can't be steered
+/// by whoever controls a public domain.
 pub fn is_private_literal(u: &str) -> bool {
     let Ok(u) = url::Url::parse(u) else {
         return true;
@@ -118,8 +157,9 @@ fn request(
     auth: Option<&(String, String)>,
     accept: &str,
     policy: Policy,
-    deadline: Duration,
+    budget: Duration,
 ) -> Result<ureq::Response> {
+    let deadline = Instant::now() + budget;
     let mut current =
         url::Url::parse(url).map_err(|e| Error::Network(format!("bad address: {e}")))?;
     let origin = current.origin();
@@ -134,14 +174,13 @@ fn request(
                 "addresses with a login inside them aren't allowed".into(),
             ));
         }
-        let private = is_private_url(&current);
+        let private = is_private_literal(current.as_str());
         if private && !policy.allow_private {
-            return Err(Error::Network(
-                "this link points into your local network, which this source isn't allowed to reach"
-                    .into(),
-            ));
+            return Err(Error::Network(LOCAL_BLOCKED.into()));
         }
-        let mut req = agent(deadline).get(current.as_str()).set("Accept", accept);
+        let mut req = agent(policy, deadline)?
+            .get(current.as_str())
+            .set("Accept", accept);
         // Credentials only ever go to the catalog's own server, and never in
         // the clear over the internet.
         if let Some((k, v)) = auth {
@@ -175,7 +214,13 @@ fn request(
                     "the server answered with error {code}"
                 )))
             }
-            Err(e) => return Err(Error::Network(e.to_string())),
+            Err(e) => {
+                let text = e.to_string();
+                if text.contains(LOCAL_BLOCKED) {
+                    return Err(Error::Network(LOCAL_BLOCKED.into()));
+                }
+                return Err(Error::Network(text));
+            }
         }
     }
     Err(Error::Network("too many redirects".into()))
@@ -210,6 +255,20 @@ pub fn get_feed(url: &str, auth: Option<&(String, String)>, policy: Policy) -> R
         FEED_DEADLINE,
     )?;
     read_limited(resp, MAX_FEED_BYTES)
+}
+
+/// Fetch a small image. Returns (content type, bytes).
+pub fn get_image(url: &str, policy: Policy) -> Result<(String, Vec<u8>)> {
+    let resp = request(url, None, "image/*", policy, Duration::from_secs(30))?;
+    let r = read_limited(resp, MAX_THUMB_BYTES)?;
+    let ct = r.content_type.to_ascii_lowercase();
+    if !matches!(
+        ct.as_str(),
+        "image/jpeg" | "image/png" | "image/gif" | "image/webp" | "image/avif"
+    ) {
+        return Err(Error::Network("not an image".into()));
+    }
+    Ok((ct, r.body))
 }
 
 /// Download a file to `dest`, streaming, with a size cap.
@@ -349,6 +408,31 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(e.contains("login inside"), "{e}");
+        // Whatever a name resolves to is checked on the addresses actually
+        // used for the connection (localhost resolves via the hosts file).
+        assert!(vet("localhost:9", net).is_err());
+        assert!(vet("127.0.0.1:9", net).is_err());
+        assert!(vet(
+            "127.0.0.1:9",
+            Policy {
+                allow_private: true
+            }
+        )
+        .is_ok());
+        for ip in [
+            "::ffff:127.0.0.1",
+            "64:ff9b::a00:1",
+            "2002:c0a8:1::1",
+            "fec0::1",
+            "::7f00:1",
+            "0.1.2.3",
+            "198.18.0.1",
+        ] {
+            assert!(is_private_ip(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(!is_private_ip("93.184.215.14".parse().unwrap()));
+        assert!(!is_private_ip("2606:4700::1".parse().unwrap()));
+        assert!(is_private_literal("http://nas.home.arpa/opds"));
         assert!(is_private_literal("http://10.1.2.3/t.jpg"));
         assert!(!is_private_literal("https://example.org/t.jpg"));
     }

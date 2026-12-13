@@ -372,6 +372,19 @@ async fn source_search(app: AppHandle, id: String, query: String) -> CmdResult<F
     .map_err(err)?
 }
 
+/// Fetch a catalog thumbnail natively (same network rules as the catalog).
+#[tauri::command]
+async fn source_thumbnail(app: AppHandle, id: String, url: String) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .sources
+            .thumbnail(&id, &url)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 /// Download a book from a source and add it to the library.
 #[tauri::command]
 async fn source_download(
@@ -438,6 +451,7 @@ pub fn run() {
             source_browse,
             source_search,
             source_download,
+            source_thumbnail,
             take_pending_open,
         ])
         .run(tauri::generate_context!())
