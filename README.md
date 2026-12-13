@@ -64,7 +64,7 @@ Komga, public feeds), Project Gutenberg and Standard Ebooks are planned.
 
 ## License
 
-MIT. The foliate-js reader engine is MIT licensed by John Factotum.
+MIT. The foliate-js reader engine is MIT licensed by John Factotum. The Literata and Hanken Grotesk fonts in `ui/fonts` are under the SIL Open Font License.
 
 ## Releases
 

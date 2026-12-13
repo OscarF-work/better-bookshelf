@@ -34,12 +34,13 @@ export function debounce(fn, ms) {
   }
 }
 
-// Deterministic pleasant colour for placeholder covers.
+// Bookcloth colours for books without a cover image, picked from the title so
+// a book always gets the same binding.
+const CLOTHS = ['#2f4a3f', '#27384f', '#5a2a2e', '#7a5a2a', '#3d4148', '#4a3550', '#2d4f55', '#6b3b28']
 export function coverColor(seed) {
   let x = 0
   for (const c of seed) x = (x * 31 + c.charCodeAt(0)) >>> 0
-  const hues = [12, 28, 160, 190, 215, 250, 280, 330]
-  return `hsl(${hues[x % hues.length]} 35% 32%)`
+  return CLOTHS[x % CLOTHS.length]
 }
 
 export const pct = f => `${Math.round((f ?? 0) * 100)}%`

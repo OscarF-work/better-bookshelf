@@ -260,7 +260,7 @@ function renderToc(v) {
   const build = items => items.map(item => h('div', {},
     h('a', { href: '#', 'data-href': item.href, onclick: e => { e.preventDefault(); v.goTo(item.href); togglePanel(null) } }, item.label?.trim() || '—'),
     item.subitems?.length ? h('div', { class: 'sub' }, build(item.subitems)) : null))
-  $('#toc').replaceChildren(...(toc.length ? build(toc) : [h('p', { style: { color: 'var(--muted)' } }, 'No table of contents')]))
+  $('#toc').replaceChildren(...(toc.length ? build(toc) : [h('p', { style: { color: 'var(--graphite)' } }, 'No table of contents')]))
 }
 
 let searchRun = 0
@@ -271,7 +271,7 @@ async function runSearch(query) {
   try { v?.clearSearch() } catch {}
   out.replaceChildren()
   if (!query.trim() || !v) return
-  out.append(h('p', { style: { color: 'var(--muted)' } }, 'Searching…'))
+  out.append(h('p', { style: { color: 'var(--graphite)' } }, 'Searching…'))
   let count = 0
   try {
     for await (const r of v.search({ query })) {
@@ -289,7 +289,7 @@ async function runSearch(query) {
     if (run !== searchRun || v !== view) return
     console.warn('Search failed', e)
   }
-  if (run === searchRun && v === view && count === 0) out.replaceChildren(h('p', { style: { color: 'var(--muted)' } }, 'No matches'))
+  if (run === searchRun && v === view && count === 0) out.replaceChildren(h('p', { style: { color: 'var(--graphite)' } }, 'No matches'))
 }
 
 export async function closeBook() {

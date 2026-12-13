@@ -52,7 +52,7 @@ export async function initLibrary({ openBook }) {
   api.onImportProgress(({ done, total, title }) => {
     const el = $('#import-status')
     el.hidden = done >= total
-    el.textContent = `Importing ${done} of ${total}${title ? ` · ${title}` : ''}`
+    el.textContent = `Importing ${done} of ${total}${title ? `: ${title}` : ''}`
   })
 
   // Desktop drag & drop of files and folders.
@@ -148,7 +148,7 @@ async function renderShelves() {
     shelfButton(`format:${f}`, FORMAT_LABELS[f], counts[f])))
   const tags = await api.allTags()
   $('#tag-shelves').replaceChildren(...tags.map(([t, n]) => shelfButton(`tag:${t}`, t, n)))
-  if (!tags.length) $('#tag-shelves').append(h('div', { class: 'shelf', style: { color: 'var(--muted)', cursor: 'default' } }, 'No tags yet'))
+  if (!tags.length) $('#tag-shelves').append(h('div', { class: 'shelf muted' }, 'Tag books from their details'))
 }
 
 function shelfButton(shelf, label, count) {
@@ -168,22 +168,55 @@ function coverEl(book) {
   } else {
     cover.append(placeholder(book))
   }
-  cover.append(h('span', { class: 'badge' }, book.format))
   const f = book.progress?.fraction
-  if (f > 0) cover.append(h('div', { class: 'progress' }, h('i', { style: { width: pct(f) } })))
+  if (f > 0 && f < 0.995) cover.append(h('span', { class: 'ribbon', title: `${pct(f)} read` }))
   return cover
 }
 
 function placeholder(book) {
-  return h('div', { class: 'placeholder', style: { background: coverColor(book.title + book.authors.join()) } },
+  return h('div', { class: 'placeholder', style: { '--cloth': coverColor(book.title + book.authors.join()) } },
     h('div', { class: 't' }, book.title),
-    h('div', { class: 'a' }, book.authors.join(', ')))
+    book.authors.length ? h('div', { class: 'a' }, book.authors[0]) : null)
+}
+
+function shelfName() {
+  if (state.shelf === 'reading') return 'Continue reading'
+  if (state.shelf.startsWith('format:')) return FORMAT_LABELS[state.shelf.slice(7)] ?? state.shelf.slice(7)
+  if (state.shelf.startsWith('tag:')) return state.shelf.slice(4)
+  return 'All books'
+}
+
+function renderContinue() {
+  const sec = $('#continue')
+  const reading = state.shelf === 'all' && !state.search
+    ? state.books
+      .filter(b => b.last_opened_at && (b.progress?.fraction ?? 0) > 0 && b.progress.fraction < 0.995)
+      .sort((a, b) => b.last_opened_at.localeCompare(a.last_opened_at))
+      .slice(0, 3)
+    : []
+  sec.hidden = !reading.length
+  sec.querySelector('.strip').replaceChildren(...reading.map(book => h('button', {
+    class: 'resume',
+    onclick: () => openFresh(book),
+  },
+  coverEl(book),
+  h('div', { class: 'resume-meta' },
+    h('div', { class: 'title' }, book.title),
+    h('div', { class: 'author' }, book.authors.join(', ') || 'Unknown author'),
+    h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': Math.round(book.progress.fraction * 100), 'aria-valuemin': 0, 'aria-valuemax': 100 },
+      h('i', { style: { width: pct(book.progress.fraction) } })),
+    h('div', { class: 'pct-label' }, `${pct(book.progress.fraction)} read`)))))
 }
 
 function renderBooks() {
   const list = $('#books')
+  const n = state.books.length
+  $('#shelf-title').textContent = state.search ? `Results for “${state.search}”` : shelfName()
+  $('#shelf-count').textContent = `${n} ${n === 1 ? 'book' : 'books'}`
+  renderContinue()
   const empty = !state.books.length && !state.search && state.shelf === 'all'
   $('#empty').hidden = !empty
+  $('.shelf-head').hidden = empty
   list.hidden = empty
   list.replaceChildren(...state.books.map(book => h('button', {
     class: 'card',
@@ -191,13 +224,14 @@ function renderBooks() {
     oncontextmenu: e => { e.preventDefault(); showDetails(book.id) },
   },
   coverEl(book),
-  h('span', { class: 'info', title: 'Details', role: 'button', 'aria-label': 'Details' }, 'i'),
+  h('span', { class: 'info', title: 'Details', role: 'button', 'aria-label': 'Details' },
+    h('span', { 'aria-hidden': 'true' }, '⋯')),
   h('div', { class: 'meta' },
     h('div', { class: 'title' }, book.title),
     h('div', { class: 'author' }, book.authors.join(', ') || 'Unknown author')),
   h('span', { class: 'fmt' }, book.format),
   h('span', { class: 'pct' }, book.progress ? pct(book.progress.fraction) : ''))))
-  if (!state.books.length && !empty) list.append(h('p', { style: { color: 'var(--muted)' } }, 'No books match.'))
+  if (!state.books.length && !empty) list.append(h('p', { class: 'no-match' }, state.search ? 'No books match that search. Try a title, author, series or tag.' : 'No books on this shelf yet.'))
 }
 
 async function showDetails(id) {
@@ -205,12 +239,12 @@ async function showDetails(id) {
   state.selected = book
   const body = $('#details-body')
   const fmtSize = n => n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.ceil(n / 1024)} KB`
-  body.replaceChildren(
+  body.replaceChildren(...[
     h('div', { class: 'big-cover' }, coverEl(book)),
     h('h2', {}, book.title),
     h('div', { class: 'by' }, book.authors.join(', ') || 'Unknown author'),
     h('div', { class: 'actions' },
-      h('button', { class: 'primary', onclick: () => openFresh(book) }, book.progress ? `Continue · ${pct(book.progress.fraction)}` : 'Read'),
+      h('button', { class: 'primary', onclick: () => openFresh(book) }, book.progress ? `Resume at ${pct(book.progress.fraction)}` : 'Read'),
       h('button', { onclick: () => editDetails(book) }, 'Edit')),
     book.description ? h('p', { class: 'desc' }, book.description) : null,
     h('dl', {},
@@ -218,10 +252,10 @@ async function showDetails(id) {
       book.publisher ? [h('dt', {}, 'Publisher'), h('dd', {}, book.publisher)] : null,
       book.language ? [h('dt', {}, 'Language'), h('dd', {}, book.language)] : null,
       book.tags.length ? [h('dt', {}, 'Tags'), h('dd', {}, book.tags.join(', '))] : null,
-      h('dt', {}, 'Format'), h('dd', {}, `${book.format.toUpperCase()} · ${fmtSize(book.file_size)}`),
+      h('dt', {}, 'Format'), h('dd', {}, `${book.format.toUpperCase()}, ${fmtSize(book.file_size)}`),
       h('dt', {}, 'Added'), h('dd', {}, new Date(book.added_at).toLocaleDateString())),
     h('p', {}, h('button', { class: 'danger', onclick: () => removeBook(book) }, 'Remove from library')),
-  )
+  ].filter(Boolean))
   $('#details').hidden = false
 }
 
