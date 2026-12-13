@@ -2,9 +2,11 @@
 // app's version, pinned to the commit that was built. Run by the release
 // workflow's publish job; needs GH_TOKEN, GH_REPO (owner/name) and SHA.
 //
-// Every API call is checked. Before each change (re-targeting the draft,
-// deleting old files, uploading new ones) the script re-reads the release and
-// the tag and stops if the release was published or the tag moved.
+// Every API call is checked. Immediately before each change (re-targeting the
+// draft, deleting each old file, uploading each new one) the script re-reads
+// the release and the tag and stops if the release was published or the tag
+// moved. A change made by hand in the instant between a check and its write
+// can't be detected; see the README.
 
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
@@ -102,22 +104,26 @@ if (!release) {
 }
 const id = release.id
 
+// Read everything that can fail before changing anything.
+const oldAssets = await all(`${repo}/releases/${id}/assets`)
+
 await verify(id, 're-targeting')
 await gh('PATCH', `${repo}/releases/${id}`, { body: { target_commitish: SHA } })
 
-await verify(id, 'removing old files')
-for (const asset of await all(`${repo}/releases/${id}/assets`)) {
-  await gh('DELETE', `${repo}/releases/assets/${asset.id}`, { ok: [204] })
+for (const asset of oldAssets) {
+  await verify(id, `removing ${asset.name}`)
+  await gh('DELETE', `${repo}/releases/assets/${asset.id}`, { ok: [204, 404] })
 }
 
-const { upload_url } = await verify(id, 'uploading')
-const uploadBase = upload_url.replace(/\{.*\}$/, '')
 for (const p of files) {
   // GitHub turns spaces into dots in asset names; do it here so names are predictable.
   const name = basename(p).replace(/ /g, '.')
+  const body = await readFile(p)
+  const { upload_url } = await verify(id, `uploading ${name}`)
+  const uploadBase = upload_url.replace(/\{.*\}$/, '')
   await gh('POST', `${uploadBase}?name=${encodeURIComponent(name)}`, {
     ok: [201],
-    raw: await readFile(p),
+    raw: body,
     contentType: 'application/octet-stream',
   })
   console.log(`uploaded ${name}`)

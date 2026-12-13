@@ -28,3 +28,7 @@ Please report security issues privately through GitHub's
 - The app's own UI passes file paths from the file picker and drag and drop to the
   native side. A script injected into the UI could ask it to import other files.
   The Content Security Policy is the defence here.
+- The release workflow re-checks the draft release and its tag immediately before every
+  change it makes, but a maintainer publishing the draft or moving the tag by hand in the
+  instant between a check and its write can't be detected. Leave a running build's draft
+  and tag alone.
