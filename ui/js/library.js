@@ -1,4 +1,4 @@
-import { api, isAndroid } from './api.js'
+import { api } from './api.js'
 import { $, $$, h, toast, debounce, coverColor, pct, prefs } from './util.js'
 
 const FORMAT_LABELS = {
@@ -150,11 +150,11 @@ function renderBooks() {
   list.replaceChildren(...state.books.map(book => h('button', {
     class: 'card',
     title: book.title,
-    onclick: () => (state.layout === 'grid' && !isAndroid ? showDetails(book.id) : onOpenBook(book)),
+    onclick: e => (e.target.closest('.info') ? showDetails(book.id) : onOpenBook(book)),
     oncontextmenu: e => { e.preventDefault(); showDetails(book.id) },
-    ondblclick: () => onOpenBook(book),
   },
   coverEl(book),
+  h('span', { class: 'info', title: 'Details', role: 'button', 'aria-label': 'Details' }, 'i'),
   h('div', { class: 'meta' },
     h('div', { class: 'title' }, book.title),
     h('div', { class: 'author' }, book.authors.join(', ') || 'Unknown author')),

@@ -186,3 +186,15 @@ input:focus, select:focus, textarea:focus, button:focus-visible { outline: 2px s
   .page-zone { width: 25%; }
 }
 @media (min-width: 761px) { .only-narrow { display: none; } }
+
+/* Details button on cards */
+.card { position: relative; }
+.card .info {
+  position: absolute; top: 6px; left: 6px; width: 24px; height: 24px; border-radius: 50%;
+  background: rgb(0 0 0 / .55); color: #fff; font: italic 600 13px/24px Georgia, serif; text-align: center;
+  opacity: 0; transition: opacity .15s; z-index: 1;
+}
+.card:hover .info, .card:focus-visible .info { opacity: 1; }
+@media (hover: none) { .card .info { opacity: .85; } }
+#books.list .card .info { position: static; opacity: .6; flex: none; order: 10; }
+.cover .placeholder .t { overflow-wrap: anywhere; }
