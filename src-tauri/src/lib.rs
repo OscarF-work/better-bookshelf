@@ -6,6 +6,7 @@ use std::sync::Mutex;
 
 use library_core::db::{BookQuery, MetadataPatch};
 use library_core::import::{import_file, scan_folder, ImportOutcome};
+use library_core::sources::{Feed, SourceInfo, SourceRegistry};
 use library_core::{Book, Library, ReadingProgress};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -15,6 +16,7 @@ struct AppState {
     /// Book opened from the command line / a file association, waiting for
     /// the UI to pick it up with `take_pending_open`.
     pending_open: Mutex<Option<i64>>,
+    sources: SourceRegistry,
 }
 
 /// Errors cross the IPC boundary as plain strings.
@@ -249,6 +251,140 @@ fn run_import(app: &AppHandle, files: &[PathBuf]) -> CmdResult<Vec<ImportOutcome
     Ok(out)
 }
 
+// ---------- Book sources ----------
+
+fn fresh_temp_dir(app: &AppHandle, kind: &str) -> CmdResult<PathBuf> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(err)?
+        .join(kind)
+        .join(format!(
+            "{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    Ok(dir)
+}
+
+#[tauri::command]
+fn sources_list(state: State<AppState>) -> Vec<SourceInfo> {
+    state.sources.list()
+}
+
+#[tauri::command]
+fn source_save_settings(
+    state: State<AppState>,
+    id: String,
+    values: std::collections::BTreeMap<String, Option<String>>,
+) -> CmdResult<SourceInfo> {
+    state.sources.save_settings(&id, values).map_err(err)
+}
+
+#[tauri::command]
+fn source_add_catalog(
+    state: State<AppState>,
+    name: String,
+    url: String,
+    username: Option<String>,
+    password: Option<String>,
+) -> CmdResult<SourceInfo> {
+    state
+        .sources
+        .add_catalog(
+            &name,
+            &url,
+            username.as_deref().unwrap_or(""),
+            password.as_deref().unwrap_or(""),
+        )
+        .map_err(err)
+}
+
+/// Install an extension from a manifest file the user picked.
+#[tauri::command]
+async fn source_install(app: AppHandle, path: String) -> CmdResult<SourceInfo> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let text = if path.starts_with("content://") {
+            use std::io::Read;
+            use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
+            let fp: FilePath = path.parse().map_err(err)?;
+            let mut opts = OpenOptions::new();
+            opts.read(true);
+            let mut f = app.fs().open(fp, opts).map_err(err)?;
+            let mut s = String::new();
+            f.by_ref()
+                .take(256 * 1024)
+                .read_to_string(&mut s)
+                .map_err(err)?;
+            s
+        } else {
+            let meta = std::fs::metadata(&path).map_err(err)?;
+            if meta.len() > 256 * 1024 {
+                return Err("that file is too large to be a source extension".to_string());
+            }
+            std::fs::read_to_string(&path).map_err(err)?
+        };
+        app.state::<AppState>().sources.install(&text).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn source_remove(state: State<AppState>, id: String) -> CmdResult<()> {
+    state.sources.remove(&id).map_err(err)
+}
+
+#[tauri::command]
+async fn source_browse(app: AppHandle, id: String, url: Option<String>) -> CmdResult<Feed> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .sources
+            .browse(&id, url.as_deref())
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+async fn source_search(app: AppHandle, id: String, query: String) -> CmdResult<Feed> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .sources
+            .search(&id, &query)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// Download a book from a source and add it to the library.
+#[tauri::command]
+async fn source_download(
+    app: AppHandle,
+    id: String,
+    url: String,
+    title: String,
+    mime: String,
+) -> CmdResult<ImportOutcome> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = fresh_temp_dir(&app, "downloads")?;
+        let result = app
+            .state::<AppState>()
+            .sources
+            .download(&id, &url, &title, &mime, &dir)
+            .map_err(err)
+            .and_then(|path| run_import(&app, std::slice::from_ref(&path)));
+        let _ = std::fs::remove_dir_all(&dir);
+        result?.pop().ok_or_else(|| "nothing imported".to_string())
+    })
+    .await
+    .map_err(err)?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -262,9 +398,11 @@ pub fn run() {
             let scope = app.asset_protocol_scope();
             scope.allow_directory(library.books_dir(), true)?;
             scope.allow_directory(library.covers_dir(), true)?;
+            let sources = SourceRegistry::open(library.root())?;
             app.manage(AppState {
                 library: Mutex::new(library),
                 pending_open: Mutex::new(None),
+                sources,
             });
             #[cfg(desktop)]
             open_launch_files(app.handle());
@@ -281,6 +419,14 @@ pub fn run() {
             all_tags,
             import_paths,
             import_uri,
+            sources_list,
+            source_save_settings,
+            source_add_catalog,
+            source_install,
+            source_remove,
+            source_browse,
+            source_search,
+            source_download,
             take_pending_open,
         ])
         .run(tauri::generate_context!())

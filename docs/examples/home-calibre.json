@@ -1,0 +1,34 @@
+{
+  "id": "home-calibre",
+  "name": "Home Calibre",
+  "description": "Books from the Calibre server on my NAS",
+  "version": "1",
+  "homepage": "https://example.org",
+  "kind": "opds",
+  "catalog": "{settings.url}",
+  "search": "{settings.url}/search?query={searchTerms}",
+  "settings": [
+    {
+      "key": "url",
+      "label": "Server address",
+      "type": "url",
+      "required": true,
+      "help": "For example http://192.168.1.10:8080/opds"
+    },
+    {
+      "key": "username",
+      "label": "Username",
+      "type": "text"
+    },
+    {
+      "key": "password",
+      "label": "Password",
+      "type": "password"
+    }
+  ],
+  "auth": {
+    "type": "basic",
+    "username": "{settings.username}",
+    "password": "{settings.password}"
+  }
+}

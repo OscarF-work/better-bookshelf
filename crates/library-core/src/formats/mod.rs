@@ -246,6 +246,11 @@ pub(crate) fn sniff_image(bytes: &[u8]) -> &'static str {
     }
 }
 
+/// Strip HTML tags from a description, collapsing whitespace.
+pub(crate) fn epub_strip_tags(s: &str) -> String {
+    epub::strip_tags(s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

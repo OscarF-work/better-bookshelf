@@ -1,0 +1,449 @@
+//! Installed sources and their settings, stored under `<library>/sources/`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::http;
+use super::manifest::{self, SettingKind, Settings, SourceManifest};
+use super::opds::{self, Feed, SearchLink};
+use crate::error::{Error, Result};
+
+/// What the UI needs to show a source and its settings form.
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub version: String,
+    pub homepage: Option<String>,
+    pub builtin: bool,
+    pub settings: Vec<manifest::SettingField>,
+    /// Current values. Password values are never sent back; see `has_value`.
+    pub values: BTreeMap<String, String>,
+    pub has_value: BTreeMap<String, bool>,
+    /// Labels of required settings that are still empty.
+    pub missing: Vec<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SettingsFile {
+    #[serde(default)]
+    sources: BTreeMap<String, Settings>,
+}
+
+pub struct SourceRegistry {
+    dir: PathBuf,
+}
+
+impl SourceRegistry {
+    pub fn open(library_root: &Path) -> Result<Self> {
+        let dir = library_root.join("sources");
+        std::fs::create_dir_all(dir.join("extensions"))?;
+        Ok(SourceRegistry { dir })
+    }
+
+    fn ext_dir(&self) -> PathBuf {
+        self.dir.join("extensions")
+    }
+
+    fn settings_path(&self) -> PathBuf {
+        self.dir.join("settings.json")
+    }
+
+    fn load_settings(&self) -> SettingsFile {
+        std::fs::read_to_string(self.settings_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn store_settings(&self, s: &SettingsFile) -> Result<()> {
+        let tmp = self.dir.join("settings.json.tmp");
+        let text = serde_json::to_string_pretty(s).map_err(|e| Error::Invalid(e.to_string()))?;
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(tmp, self.settings_path())?;
+        Ok(())
+    }
+
+    /// Built-in manifests first, then installed ones sorted by name.
+    pub fn manifests(&self) -> Vec<(SourceManifest, bool)> {
+        let mut out: Vec<(SourceManifest, bool)> =
+            manifest::builtin().into_iter().map(|m| (m, true)).collect();
+        let mut installed: Vec<SourceManifest> = std::fs::read_dir(self.ext_dir())
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .filter_map(|e| {
+                let text = std::fs::read_to_string(e.path()).ok()?;
+                match SourceManifest::from_json(&text) {
+                    Ok(m) => Some(m),
+                    Err(err) => {
+                        tracing::warn!("skipping source {}: {err}", e.path().display());
+                        None
+                    }
+                }
+            })
+            .filter(|m| !out.iter().any(|(b, _)| b.id == m.id))
+            .collect();
+        installed.sort_by_key(|m| m.name.to_lowercase());
+        out.extend(installed.into_iter().map(|m| (m, false)));
+        out
+    }
+
+    fn get(&self, id: &str) -> Result<(SourceManifest, Settings)> {
+        let m = self
+            .manifests()
+            .into_iter()
+            .map(|(m, _)| m)
+            .find(|m| m.id == id)
+            .ok_or_else(|| Error::Invalid(format!("no source called {id}")))?;
+        let values = self.load_settings().sources.remove(id).unwrap_or_default();
+        Ok((m, values))
+    }
+
+    pub fn list(&self) -> Vec<SourceInfo> {
+        let settings = self.load_settings();
+        self.manifests()
+            .into_iter()
+            .map(|(m, builtin)| {
+                let vals = settings.sources.get(&m.id).cloned().unwrap_or_default();
+                info(&m, builtin, &vals)
+            })
+            .collect()
+    }
+
+    pub fn info(&self, id: &str) -> Result<SourceInfo> {
+        let (m, vals) = self.get(id)?;
+        let builtin = manifest::builtin().iter().any(|b| b.id == id);
+        Ok(info(&m, builtin, &vals))
+    }
+
+    /// Save settings. A `None` value keeps the stored value (used for
+    /// password fields the UI never sees); an empty string clears it.
+    pub fn save_settings(
+        &self,
+        id: &str,
+        values: BTreeMap<String, Option<String>>,
+    ) -> Result<SourceInfo> {
+        let (m, _) = self.get(id)?;
+        let mut file = self.load_settings();
+        let entry = file.sources.entry(id.to_string()).or_default();
+        for f in &m.settings {
+            match values.get(&f.key) {
+                Some(Some(v)) if v.trim().is_empty() => {
+                    entry.remove(&f.key);
+                }
+                Some(Some(v)) => {
+                    entry.insert(f.key.clone(), v.trim().to_string());
+                }
+                _ => {}
+            }
+        }
+        self.store_settings(&file)?;
+        self.info(id)
+    }
+
+    /// Add a plain OPDS catalog by address.
+    pub fn add_catalog(
+        &self,
+        name: &str,
+        url: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<SourceInfo> {
+        let url = url.trim();
+        let parsed = url::Url::parse(url)
+            .map_err(|_| Error::Invalid("enter a full address starting with https://".into()))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(Error::Invalid(
+                "the catalog address must start with http:// or https://".into(),
+            ));
+        }
+        let name = if name.trim().is_empty() {
+            parsed.host_str().unwrap_or("Catalog").to_string()
+        } else {
+            name.trim().to_string()
+        };
+        let base: String = name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let base = if base.is_empty() {
+            "catalog".to_string()
+        } else {
+            base.chars().take(40).collect()
+        };
+        let taken: Vec<String> = self.manifests().into_iter().map(|(m, _)| m.id).collect();
+        let mut id = base.clone();
+        let mut n = 2;
+        while taken.contains(&id) {
+            id = format!("{base}-{n}");
+            n += 1;
+        }
+        let with_login = !username.trim().is_empty() || !password.is_empty();
+        let m = manifest::for_catalog(id.clone(), name, url.to_string(), with_login);
+        self.write_manifest(&m)?;
+        if with_login {
+            let mut v = BTreeMap::new();
+            v.insert("username".to_string(), Some(username.to_string()));
+            v.insert("password".to_string(), Some(password.to_string()));
+            self.save_settings(&id, v)?;
+        }
+        self.info(&id)
+    }
+
+    /// Install (or update) an extension from its manifest JSON.
+    pub fn install(&self, json: &str) -> Result<SourceInfo> {
+        let m = SourceManifest::from_json(json)?;
+        if manifest::builtin().iter().any(|b| b.id == m.id) {
+            return Err(Error::Invalid(format!(
+                "\"{}\" is a built-in source and can't be replaced",
+                m.id
+            )));
+        }
+        self.write_manifest(&m)?;
+        self.info(&m.id)
+    }
+
+    fn write_manifest(&self, m: &SourceManifest) -> Result<()> {
+        let text = serde_json::to_string_pretty(m).map_err(|e| Error::Invalid(e.to_string()))?;
+        std::fs::write(self.ext_dir().join(format!("{}.json", m.id)), text)?;
+        Ok(())
+    }
+
+    pub fn remove(&self, id: &str) -> Result<()> {
+        if manifest::builtin().iter().any(|b| b.id == id) {
+            return Err(Error::Invalid("built-in sources can't be removed".into()));
+        }
+        let path = self.ext_dir().join(format!("{id}.json"));
+        if !path.starts_with(self.ext_dir()) || id.contains(['/', '\\', '.']) {
+            return Err(Error::Invalid("invalid source id".into()));
+        }
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        let mut file = self.load_settings();
+        file.sources.remove(id);
+        self.store_settings(&file)
+    }
+
+    fn ready(&self, id: &str) -> Result<(SourceManifest, Settings, String)> {
+        let (m, vals) = self.get(id)?;
+        let missing = m.missing_settings(&vals);
+        if !missing.is_empty() {
+            return Err(Error::Invalid(format!(
+                "fill in {} in this source's settings first",
+                missing.join(", ")
+            )));
+        }
+        let root = m.catalog_url(&vals)?;
+        Ok((m, vals, root))
+    }
+
+    /// Credentials, but only for URLs on the catalog's own server.
+    fn auth_for(
+        m: &SourceManifest,
+        vals: &Settings,
+        root: &str,
+        url: &str,
+    ) -> Option<(String, String)> {
+        if http::same_origin(root, url) {
+            m.auth_header(vals)
+        } else {
+            None
+        }
+    }
+
+    /// Open the catalog root, or a page inside it.
+    pub fn browse(&self, id: &str, url: Option<&str>) -> Result<Feed> {
+        let (m, vals, root) = self.ready(id)?;
+        let target = url.unwrap_or(&root).to_string();
+        check_http(&target)?;
+        let auth = Self::auth_for(&m, &vals, &root, &target);
+        let resp = http::get_feed(&target, auth.as_ref())?;
+        opds::parse_feed(&resp.body, &resp.final_url)
+    }
+
+    pub fn search(&self, id: &str, query: &str) -> Result<Feed> {
+        let (m, vals, root) = self.ready(id)?;
+        let url = match m.search_url(&vals, query) {
+            Some(u) => u?,
+            None => {
+                let template = self.discover_search(&m, &vals, &root)?;
+                manifest::fill(&template, &vals, Some(query), true)
+            }
+        };
+        self.browse(id, Some(&url))
+    }
+
+    fn discover_search(&self, m: &SourceManifest, vals: &Settings, root: &str) -> Result<String> {
+        let auth = Self::auth_for(m, vals, root, root);
+        let resp = http::get_feed(root, auth.as_ref())?;
+        let feed = opds::parse_feed(&resp.body, &resp.final_url)?;
+        match feed.search_link {
+            Some(SearchLink::Template(t)) => Ok(t),
+            Some(SearchLink::Description(d)) => {
+                check_http(&d)?;
+                let auth = Self::auth_for(m, vals, root, &d);
+                let osd = http::get_feed(&d, auth.as_ref())?;
+                opds::parse_opensearch(&osd.body, &osd.final_url)
+                    .ok_or_else(|| Error::Invalid("this catalog doesn't support search".into()))
+            }
+            None => Err(Error::Invalid(
+                "this catalog doesn't support search. Browse it instead.".into(),
+            )),
+        }
+    }
+
+    /// Download a book from the source into `dir`. Returns the file path.
+    pub fn download(
+        &self,
+        id: &str,
+        url: &str,
+        title: &str,
+        mime: &str,
+        dir: &Path,
+    ) -> Result<PathBuf> {
+        let (m, vals, root) = self.ready(id)?;
+        check_http(url)?;
+        let auth = Self::auth_for(&m, &vals, &root, url);
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join("download.part");
+        let resp = http::download(url, auth.as_ref(), &tmp)?;
+        let ext = opds::format_for_mime(mime)
+            .or_else(|| opds::format_for_mime(&resp.content_type))
+            .map(|f| f.extension().to_string())
+            .or_else(|| {
+                resp.content_disposition
+                    .as_deref()
+                    .and_then(http::disposition_filename)
+                    .and_then(|n| {
+                        Path::new(&n)
+                            .extension()
+                            .map(|e| e.to_string_lossy().to_lowercase())
+                    })
+            })
+            .or_else(|| {
+                url::Url::parse(&resp.final_url).ok().and_then(|u| {
+                    Path::new(u.path())
+                        .extension()
+                        .map(|e| e.to_string_lossy().to_lowercase())
+                })
+            })
+            .unwrap_or_else(|| "epub".into());
+        let name = format!(
+            "{}.{}",
+            crate::db::sanitize_filename(if title.trim().is_empty() {
+                "book"
+            } else {
+                title
+            }),
+            ext
+        );
+        let dest = dir.join(name);
+        std::fs::rename(&tmp, &dest)?;
+        Ok(dest)
+    }
+}
+
+fn check_http(u: &str) -> Result<()> {
+    match url::Url::parse(u) {
+        Ok(p) if matches!(p.scheme(), "http" | "https") => Ok(()),
+        _ => Err(Error::Invalid(
+            "only http and https links can be opened".into(),
+        )),
+    }
+}
+
+fn info(m: &SourceManifest, builtin: bool, vals: &Settings) -> SourceInfo {
+    let mut values = BTreeMap::new();
+    let mut has_value = BTreeMap::new();
+    for f in &m.settings {
+        let v = vals.get(&f.key).cloned().unwrap_or_default();
+        has_value.insert(f.key.clone(), !v.is_empty());
+        if f.kind != SettingKind::Password {
+            values.insert(f.key.clone(), v);
+        }
+    }
+    SourceInfo {
+        id: m.id.clone(),
+        name: m.name.clone(),
+        description: m.description.clone(),
+        version: m.version.clone(),
+        homepage: m.homepage.clone(),
+        builtin,
+        settings: m.settings.clone(),
+        values,
+        has_value,
+        missing: m.missing_settings(vals),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn install_settings_and_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = SourceRegistry::open(tmp.path()).unwrap();
+        assert_eq!(reg.list().len(), 2);
+
+        let ext = r#"{"id":"home","name":"Home Server","catalog":"{settings.url}",
+          "settings":[{"key":"url","label":"Address","type":"url","required":true},
+                      {"key":"token","label":"Token","type":"password"}],
+          "auth":{"type":"header","name":"X-Token","value":"{settings.token}"}}"#;
+        let info = reg.install(ext).unwrap();
+        assert_eq!(info.missing, vec!["Address"]);
+        assert!(reg.browse("home", None).is_err());
+
+        let mut v = BTreeMap::new();
+        v.insert("url".into(), Some("https://books.example/opds".into()));
+        v.insert("token".into(), Some("s3cret".into()));
+        let info = reg.save_settings("home", v).unwrap();
+        assert!(info.missing.is_empty());
+        assert!(
+            !info.values.contains_key("token"),
+            "passwords are not echoed"
+        );
+        assert!(info.has_value["token"]);
+
+        // None keeps the stored password.
+        let mut v = BTreeMap::new();
+        v.insert("token".into(), None);
+        reg.save_settings("home", v).unwrap();
+        let (m, vals) = reg.get("home").unwrap();
+        assert_eq!(
+            m.auth_header(&vals),
+            Some(("X-Token".into(), "s3cret".into()))
+        );
+
+        assert!(reg
+            .install(r#"{"id":"gutenberg","name":"x","catalog":"https://a"}"#)
+            .is_err());
+        assert!(reg.remove("gutenberg").is_err());
+
+        let cat = reg
+            .add_catalog("My Calibre", "http://192.168.1.5:8080/opds", "me", "pw")
+            .unwrap();
+        assert_eq!(cat.id, "my-calibre");
+        let cat2 = reg
+            .add_catalog("My Calibre", "http://192.168.1.5:8080/opds", "", "")
+            .unwrap();
+        assert_eq!(cat2.id, "my-calibre-2");
+
+        reg.remove("home").unwrap();
+        assert_eq!(reg.list().len(), 4);
+        assert!(reg.add_catalog("x", "ftp://a", "", "").is_err());
+    }
+}

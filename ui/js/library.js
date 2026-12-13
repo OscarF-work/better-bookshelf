@@ -113,6 +113,7 @@ function setLayout(layout) {
 }
 
 function selectShelf(shelf) {
+  document.dispatchEvent(new CustomEvent('shelf-selected'))
   state.shelf = shelf
   $$('.shelf').forEach(b => b.classList.toggle('active', b.dataset.shelf === shelf))
   $('#sidebar').classList.remove('open')

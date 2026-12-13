@@ -19,6 +19,10 @@ pub enum Error {
     },
     #[error("book {0} not found")]
     NotFound(i64),
+    #[error("network error: {0}")]
+    Network(String),
+    #[error("{0}")]
+    Invalid(String),
 }
 
 impl From<quick_xml::Error> for Error {

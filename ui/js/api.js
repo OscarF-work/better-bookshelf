@@ -23,10 +23,20 @@ export const api = {
     filters: extensions?.length ? [{ name: 'Books', extensions }] : undefined,
   }),
   pickFolder: () => T.dialog.open({ directory: true }),
+  sources: () => invoke('sources_list'),
+  sourceSaveSettings: (id, values) => invoke('source_save_settings', { id, values }),
+  sourceAddCatalog: (name, url, username, password) => invoke('source_add_catalog', { name, url, username, password }),
+  sourceInstall: path => invoke('source_install', { path }),
+  sourceRemove: id => invoke('source_remove', { id }),
+  sourceBrowse: (id, url) => invoke('source_browse', { id, url: url ?? null }),
+  sourceSearch: (id, query) => invoke('source_search', { id, query }),
+  sourceDownload: (id, url, title, mime) => invoke('source_download', { id, url, title, mime }),
+  pickManifest: () => T.dialog.open({ multiple: false, filters: isAndroidUA() ? undefined : [{ name: 'Source extension', extensions: ['json'] }] }),
   confirm: (msg, title) => T.dialog.ask(msg, { title, kind: 'warning' }),
 }
 
-export const isAndroid = /android/i.test(navigator.userAgent)
+function isAndroidUA() { return /android/i.test(navigator.userAgent) }
+export const isAndroid = isAndroidUA()
 export const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
   || (/macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
 export const isMobile = isAndroid || isIOS

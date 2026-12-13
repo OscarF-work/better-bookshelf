@@ -1,11 +1,4 @@
-//! Pluggable book sources: where books can be discovered and fetched from.
-//!
-//! The library itself only knows how to import local files. A [`Source`]
-//! lists or searches some catalogue and hands back [`SourceEntry`]s; the app
-//! downloads the chosen entry to a temp file and imports it like any other
-//! file. Planned implementations: watched local folders (below), OPDS
-//! catalogues (Calibre content server, Kavita, Komga, public OPDS feeds),
-//! Project Gutenberg and Standard Ebooks.
+//! A folder on disk whose supported files can be imported in bulk.
 
 use std::path::PathBuf;
 
