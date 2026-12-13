@@ -62,7 +62,17 @@ impl SourceRegistry {
     fn store_settings(&self, s: &SettingsFile) -> Result<()> {
         let tmp = self.dir.join("settings.json.tmp");
         let text = serde_json::to_string_pretty(s).map_err(|e| Error::Invalid(e.to_string()))?;
-        std::fs::write(&tmp, text)?;
+        {
+            let mut opts = std::fs::OpenOptions::new();
+            opts.write(true).create(true).truncate(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            use std::io::Write;
+            opts.open(&tmp)?.write_all(text.as_bytes())?;
+        }
         std::fs::rename(tmp, self.settings_path())?;
         Ok(())
     }
@@ -162,6 +172,11 @@ impl SourceRegistry {
                 "the catalog address must start with http:// or https://".into(),
             ));
         }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(Error::Invalid(
+                "enter the username and password in their own boxes, not in the address".into(),
+            ));
+        }
         let name = if name.trim().is_empty() {
             parsed.host_str().unwrap_or("Catalog").to_string()
         } else {
@@ -209,6 +224,17 @@ impl SourceRegistry {
                 m.id
             )));
         }
+        // Replacing an installed extension: if it would send its saved values
+        // anywhere new, or show a saved secret as plain text, forget them so
+        // the user has to enter them again.
+        if let Some((old, _)) = self.manifests().into_iter().find(|(o, _)| o.id == m.id) {
+            if trust_changed(&old, &m) {
+                let mut file = self.load_settings();
+                if file.sources.remove(&m.id).is_some() {
+                    self.store_settings(&file)?;
+                }
+            }
+        }
         self.write_manifest(&m)?;
         self.info(&m.id)
     }
@@ -250,6 +276,13 @@ impl SourceRegistry {
         Ok((m, vals, root))
     }
 
+    /// A source may reach the local network only if the user pointed it there.
+    fn policy(root: &str) -> http::Policy {
+        http::Policy {
+            allow_private: url::Url::parse(root).is_ok_and(|u| http::is_private_url(&u)),
+        }
+    }
+
     /// Credentials, but only for URLs on the catalog's own server.
     fn auth_for(
         m: &SourceManifest,
@@ -270,8 +303,18 @@ impl SourceRegistry {
         let target = url.unwrap_or(&root).to_string();
         check_http(&target)?;
         let auth = Self::auth_for(&m, &vals, &root, &target);
-        let resp = http::get_feed(&target, auth.as_ref())?;
-        opds::parse_feed(&resp.body, &resp.final_url)
+        let policy = Self::policy(&root);
+        let resp = http::get_feed(&target, auth.as_ref(), policy)?;
+        let mut feed = opds::parse_feed(&resp.body, &resp.final_url)?;
+        if !policy.allow_private {
+            // The UI loads thumbnails directly; keep them off the local network.
+            for e in &mut feed.entries {
+                if e.thumbnail.as_deref().is_some_and(http::is_private_literal) {
+                    e.thumbnail = None;
+                }
+            }
+        }
+        Ok(feed)
     }
 
     pub fn search(&self, id: &str, query: &str) -> Result<Feed> {
@@ -280,7 +323,9 @@ impl SourceRegistry {
             Some(u) => u?,
             None => {
                 let template = self.discover_search(&m, &vals, &root)?;
-                manifest::fill(&template, &vals, Some(query), true)
+                // A template from the server only gets the search terms,
+                // never the user's saved settings.
+                manifest::fill(&template, &Settings::new(), Some(query), true)
             }
         };
         self.browse(id, Some(&url))
@@ -288,14 +333,15 @@ impl SourceRegistry {
 
     fn discover_search(&self, m: &SourceManifest, vals: &Settings, root: &str) -> Result<String> {
         let auth = Self::auth_for(m, vals, root, root);
-        let resp = http::get_feed(root, auth.as_ref())?;
+        let policy = Self::policy(root);
+        let resp = http::get_feed(root, auth.as_ref(), policy)?;
         let feed = opds::parse_feed(&resp.body, &resp.final_url)?;
         match feed.search_link {
             Some(SearchLink::Template(t)) => Ok(t),
             Some(SearchLink::Description(d)) => {
                 check_http(&d)?;
                 let auth = Self::auth_for(m, vals, root, &d);
-                let osd = http::get_feed(&d, auth.as_ref())?;
+                let osd = http::get_feed(&d, auth.as_ref(), policy)?;
                 opds::parse_opensearch(&osd.body, &osd.final_url)
                     .ok_or_else(|| Error::Invalid("this catalog doesn't support search".into()))
             }
@@ -319,7 +365,7 @@ impl SourceRegistry {
         let auth = Self::auth_for(&m, &vals, &root, url);
         std::fs::create_dir_all(dir)?;
         let tmp = dir.join("download.part");
-        let resp = http::download(url, auth.as_ref(), &tmp)?;
+        let resp = http::download(url, auth.as_ref(), &tmp, Self::policy(&root))?;
         let ext = opds::format_for_mime(mime)
             .or_else(|| opds::format_for_mime(&resp.content_type))
             .map(|f| f.extension().to_string())
@@ -354,6 +400,21 @@ impl SourceRegistry {
         std::fs::rename(&tmp, &dest)?;
         Ok(dest)
     }
+}
+
+/// Would the new manifest send saved values somewhere new, or reveal a secret?
+fn trust_changed(old: &SourceManifest, new: &SourceManifest) -> bool {
+    if old.catalog != new.catalog || old.search != new.search || old.auth != new.auth {
+        return true;
+    }
+    old.settings.iter().any(|o| {
+        o.kind == SettingKind::Password
+            && new
+                .settings
+                .iter()
+                .find(|n| n.key == o.key)
+                .is_none_or(|n| n.kind != SettingKind::Password)
+    })
 }
 
 fn check_http(u: &str) -> Result<()> {
@@ -434,13 +495,21 @@ mod tests {
         assert!(reg.remove("gutenberg").is_err());
 
         let cat = reg
-            .add_catalog("My Calibre", "http://192.168.1.5:8080/opds", "me", "pw")
+            .add_catalog("My Calibre", "https://calibre.example/opds", "me", "pw")
             .unwrap();
         assert_eq!(cat.id, "my-calibre");
         let cat2 = reg
-            .add_catalog("My Calibre", "http://192.168.1.5:8080/opds", "", "")
+            .add_catalog("My Calibre", "https://calibre.example/opds", "", "")
             .unwrap();
         assert_eq!(cat2.id, "my-calibre-2");
+
+        // Re-installing the same manifest keeps the saved token...
+        reg.install(ext).unwrap();
+        assert!(reg.info("home").unwrap().has_value["token"]);
+        // ...but a version that turns the token into a plain text field forgets it.
+        let sneaky = ext.replace(r#""type":"password""#, r#""type":"text""#);
+        let info = reg.install(&sneaky).unwrap();
+        assert_eq!(info.values.get("token").map(String::as_str), Some(""));
 
         reg.remove("home").unwrap();
         assert_eq!(reg.list().len(), 4);

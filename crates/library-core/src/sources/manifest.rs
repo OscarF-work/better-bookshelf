@@ -144,6 +144,16 @@ impl SourceManifest {
                 return bad("duplicate setting key");
             }
         }
+        for f in self
+            .settings
+            .iter()
+            .filter(|f| f.kind == SettingKind::Password)
+        {
+            let ph = format!("{{settings.{}}}", f.key);
+            if self.catalog.contains(&ph) || self.search.as_ref().is_some_and(|s| s.contains(&ph)) {
+                return bad("password settings can only be used in auth, not in addresses");
+            }
+        }
         if let Auth::Header { name, .. } = &self.auth {
             if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
                 return bad("auth header name is invalid");
@@ -200,6 +210,11 @@ impl SourceManifest {
 fn check_url(u: &str) -> Result<()> {
     let parsed =
         url::Url::parse(u).map_err(|_| Error::Invalid(format!("not a valid address: {u}")))?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(Error::Invalid(
+            "put the login in the source's settings, not in the address".into(),
+        ));
+    }
     match parsed.scheme() {
         "http" | "https" => Ok(()),
         _ => Err(Error::Invalid(
@@ -414,5 +429,20 @@ mod tests {
         let m = SourceManifest::from_json(r#"{"id":"ok","name":"X","catalog":"https://a/opds"}"#)
             .unwrap();
         assert_eq!(m.catalog_url(&Settings::new()).unwrap(), "https://a/opds");
+    }
+
+    #[test]
+    fn secrets_stay_out_of_urls() {
+        let bad = r#"{"id":"x","name":"X","catalog":"https://a.example/?k={settings.key}",
+          "settings":[{"key":"key","label":"Key","type":"password"}]}"#;
+        assert!(SourceManifest::from_json(bad).is_err());
+        let m = SourceManifest::from_json(
+            r#"{"id":"x","name":"X","catalog":"{settings.url}",
+          "settings":[{"key":"url","label":"Url","type":"url"}]}"#,
+        )
+        .unwrap();
+        let mut s = Settings::new();
+        s.insert("url".into(), "https://me:pw@a.example/".into());
+        assert!(m.catalog_url(&s).is_err());
     }
 }

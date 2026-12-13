@@ -24,7 +24,7 @@ from people you trust, and only use catalogs you have the right to download from
   "search": "{settings.url}/search?query={searchTerms}",
   "settings": [
     { "key": "url", "label": "Server address", "type": "url", "required": true,
-      "help": "For example http://192.168.1.10:8080/opds" },
+      "help": "For example http://calibre.local:8080/opds" },
     { "key": "username", "label": "Username", "type": "text" },
     { "key": "password", "label": "Password", "type": "password" }
   ],
@@ -52,11 +52,23 @@ from people you trust, and only use catalogs you have the right to download from
 
 ### Safety rules the app enforces
 
-- Only `http` and `https` URLs are fetched.
-- Credentials are sent only to the catalog's own server (same scheme, host and port).
-  Links to other servers are fetched without them.
-- Catalog pages are limited to 8 MB and downloads to 512 MB.
+- Only `http` and `https` URLs are fetched, and addresses can't carry a login
+  (`https://user:pass@…`). Put logins in settings.
+- Credentials are sent only to the catalog's own server (same scheme, host and port),
+  including across redirects. Links to other servers are fetched without them.
+- A login is never sent over plain `http://` to the internet. Plain `http` with a login
+  only works for servers on your own network, like a home Calibre server.
+- A source can reach your local network only if its catalog address is itself on your
+  local network. A public catalog can't point the app at `localhost` or `192.168.x.x`.
+- `password` settings can only be used in `auth`, never inside `catalog` or `search`
+  addresses. Search templates that a catalog advertises itself only receive the search
+  terms, never your settings.
+- Installing a new version of an extension that changes its addresses, its `auth`, or
+  turns a password field into a plain one clears the saved settings, so you re-enter them.
+- Catalog pages are limited to 8 MB and 2 minutes, downloads to 512 MB and 30 minutes.
 - Downloaded files go through the normal import, so only supported book formats are added.
-- Settings are stored in `Library/sources/settings.json` in the app's data folder.
+- Settings are stored in `Library/sources/settings.json` in the app's data folder
+  (readable only by your user on Linux and macOS). They are not encrypted, so anyone
+  with access to your user account can read them.
 
 See [`examples/home-calibre.json`](examples/home-calibre.json) for a ready-to-edit file.

@@ -4,3 +4,8 @@ src-tauri/gen/
 *.log
 .DS_Store
 src-tauri/target
+.env
+.env.*
+*.jks
+*.keystore
+keystore.properties

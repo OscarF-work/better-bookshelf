@@ -12,15 +12,21 @@ pub const MAX_FEED_BYTES: u64 = 8 * 1024 * 1024;
 /// Largest book we will download.
 pub const MAX_BOOK_BYTES: u64 = 512 * 1024 * 1024;
 
-fn agent() -> ureq::Agent {
+/// Whole-request deadlines, including reading the body.
+const FEED_DEADLINE: Duration = Duration::from_secs(120);
+const BOOK_DEADLINE: Duration = Duration::from_secs(30 * 60);
+
+fn agent(deadline: Duration) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
+        .timeout(deadline)
         .user_agent(USER_AGENT)
         .redirects(0)
         .build()
 }
 
+#[derive(Debug)]
 pub struct Response {
     pub final_url: String,
     pub content_type: String,
@@ -36,7 +42,84 @@ pub fn same_origin(a: &str, b: &str) -> bool {
     }
 }
 
-fn request(url: &str, auth: Option<&(String, String)>, accept: &str) -> Result<ureq::Response> {
+/// Where a request may go.
+#[derive(Debug, Clone, Copy)]
+pub struct Policy {
+    /// Allow loopback and private-network addresses. Only true when the user
+    /// pointed the source itself at such an address (a home server).
+    pub allow_private: bool,
+}
+
+fn is_private_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || v.is_unspecified()
+                || v.is_broadcast()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v) => {
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return is_private_ip(IpAddr::V4(v4));
+            }
+            v.is_loopback()
+                || v.is_unspecified()
+                || (v.segments()[0] & 0xfe00) == 0xfc00
+                || (v.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+fn local_name(d: &str) -> bool {
+    let d = d.trim_end_matches('.').to_ascii_lowercase();
+    d == "localhost" || d.ends_with(".localhost") || d.ends_with(".local")
+}
+
+/// True when the URL's host is, or resolves to, a loopback or private address.
+pub fn is_private_url(u: &url::Url) -> bool {
+    match u.host() {
+        Some(url::Host::Ipv4(ip)) => is_private_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => is_private_ip(ip.into()),
+        Some(url::Host::Domain(d)) => {
+            if local_name(d) {
+                return true;
+            }
+            use std::net::ToSocketAddrs;
+            let port = u.port_or_known_default().unwrap_or(80);
+            match (d, port).to_socket_addrs() {
+                Ok(mut addrs) => addrs.any(|a| is_private_ip(a.ip())),
+                // Unresolvable: the request will fail anyway.
+                Err(_) => false,
+            }
+        }
+        None => true,
+    }
+}
+
+/// Cheap check without DNS, for links the UI loads itself (thumbnails).
+pub fn is_private_literal(u: &str) -> bool {
+    let Ok(u) = url::Url::parse(u) else {
+        return true;
+    };
+    match u.host() {
+        Some(url::Host::Ipv4(ip)) => is_private_ip(ip.into()),
+        Some(url::Host::Ipv6(ip)) => is_private_ip(ip.into()),
+        Some(url::Host::Domain(d)) => local_name(d),
+        None => true,
+    }
+}
+
+fn request(
+    url: &str,
+    auth: Option<&(String, String)>,
+    accept: &str,
+    policy: Policy,
+    deadline: Duration,
+) -> Result<ureq::Response> {
     let mut current =
         url::Url::parse(url).map_err(|e| Error::Network(format!("bad address: {e}")))?;
     let origin = current.origin();
@@ -46,10 +129,29 @@ fn request(url: &str, auth: Option<&(String, String)>, accept: &str) -> Result<u
                 "only http and https addresses are allowed".into(),
             ));
         }
-        let mut req = agent().get(current.as_str()).set("Accept", accept);
-        // Credentials only ever go to the catalog's own server.
+        if !current.username().is_empty() || current.password().is_some() {
+            return Err(Error::Network(
+                "addresses with a login inside them aren't allowed".into(),
+            ));
+        }
+        let private = is_private_url(&current);
+        if private && !policy.allow_private {
+            return Err(Error::Network(
+                "this link points into your local network, which this source isn't allowed to reach"
+                    .into(),
+            ));
+        }
+        let mut req = agent(deadline).get(current.as_str()).set("Accept", accept);
+        // Credentials only ever go to the catalog's own server, and never in
+        // the clear over the internet.
         if let Some((k, v)) = auth {
             if current.origin() == origin {
+                if current.scheme() == "http" && !private {
+                    return Err(Error::Network(
+                        "this source needs a login but uses http://. Use its https:// address."
+                            .into(),
+                    ));
+                }
                 req = req.set(k, v);
             }
         }
@@ -99,18 +201,25 @@ fn read_limited(resp: ureq::Response, limit: u64) -> Result<Response> {
     })
 }
 
-pub fn get_feed(url: &str, auth: Option<&(String, String)>) -> Result<Response> {
+pub fn get_feed(url: &str, auth: Option<&(String, String)>, policy: Policy) -> Result<Response> {
     let resp = request(
         url,
         auth,
         "application/atom+xml;profile=opds-catalog, application/atom+xml, application/opensearchdescription+xml, application/xml;q=0.9, */*;q=0.5",
+        policy,
+        FEED_DEADLINE,
     )?;
     read_limited(resp, MAX_FEED_BYTES)
 }
 
 /// Download a file to `dest`, streaming, with a size cap.
-pub fn download(url: &str, auth: Option<&(String, String)>, dest: &Path) -> Result<Response> {
-    let resp = request(url, auth, "*/*")?;
+pub fn download(
+    url: &str,
+    auth: Option<&(String, String)>,
+    dest: &Path,
+    policy: Policy,
+) -> Result<Response> {
+    let resp = request(url, auth, "*/*", policy, BOOK_DEADLINE)?;
     let final_url = resp.get_url().to_string();
     let content_type = resp.content_type().to_string();
     let content_disposition = resp.header("content-disposition").map(str::to_string);
@@ -208,7 +317,10 @@ mod tests {
             "HTTP/1.1 302 Found\r\nLocation: {b}/feed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         ));
         let auth = ("X-Api-Key".to_string(), "secret".to_string());
-        let resp = get_feed(&format!("{a}/start"), Some(&auth)).unwrap();
+        let lan = Policy {
+            allow_private: true,
+        };
+        let resp = get_feed(&format!("{a}/start"), Some(&auth), lan).unwrap();
         assert_eq!(resp.body, b"ok");
         assert!(ha
             .join()
@@ -216,5 +328,28 @@ mod tests {
             .to_lowercase()
             .contains("x-api-key: secret"));
         assert!(!hb.join().unwrap().to_lowercase().contains("x-api-key"));
+    }
+
+    #[test]
+    fn blocks_private_hosts_and_userinfo() {
+        let net = Policy {
+            allow_private: false,
+        };
+        for u in [
+            "http://127.0.0.1:9/x",
+            "http://localhost:9/x",
+            "http://192.168.0.2/x",
+            "http://[::1]/x",
+            "http://169.254.169.254/latest",
+        ] {
+            let e = get_feed(u, None, net).unwrap_err().to_string();
+            assert!(e.contains("local network"), "{u}: {e}");
+        }
+        let e = get_feed("https://me:pw@example.org/", None, net)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("login inside"), "{e}");
+        assert!(is_private_literal("http://10.1.2.3/t.jpg"));
+        assert!(!is_private_literal("https://example.org/t.jpg"));
     }
 }

@@ -26,6 +26,8 @@
         "font-src": "'self' blob: data: asset: http://asset.localhost",
         "media-src": "'self' blob: data: asset: http://asset.localhost",
         "connect-src": "'self' ipc: http://ipc.localhost asset: http://asset.localhost blob: data:",
+        "base-uri": "'none'",
+        "form-action": "'none'",
         "frame-src": "'self' blob:",
         "worker-src": "'self' blob:",
         "object-src": "'none'"

@@ -94,13 +94,23 @@ fn start(e: &BytesStart) -> Element {
 
 /// Deepest element nesting accepted; deeper documents are rejected.
 pub const MAX_DEPTH: usize = 256;
+/// Most elements accepted in one document.
+pub const MAX_NODES: usize = 500_000;
 
 /// Parse a document and return its root element.
 pub fn parse(xml: &str) -> Result<Element> {
     let mut reader = Reader::from_str(xml);
     let mut stack: Vec<Element> = vec![Element::default()];
+    let mut nodes = 0usize;
     loop {
-        match reader.read_event()? {
+        let ev = reader.read_event()?;
+        if matches!(ev, Event::Start(_) | Event::Empty(_)) {
+            nodes += 1;
+            if nodes > MAX_NODES {
+                return Err(Error::Xml(format!("more than {MAX_NODES} elements")));
+            }
+        }
+        match ev {
             Event::Start(e) => {
                 // stack[0] is the synthetic document node.
                 if stack.len() > MAX_DEPTH {

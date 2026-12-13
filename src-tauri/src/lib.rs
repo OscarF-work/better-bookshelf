@@ -186,7 +186,12 @@ async fn import_uri(app: AppHandle, uri: String, name: String) -> CmdResult<Impo
             opts.read(true);
             let mut src = app.fs().open(path, opts)?;
             let mut dst = std::fs::File::create(&tmp)?;
-            std::io::copy(&mut src, &mut dst)?;
+            const MAX: u64 = 1024 * 1024 * 1024;
+            use std::io::Read;
+            let n = std::io::copy(&mut src.by_ref().take(MAX + 1), &mut dst)?;
+            if n > MAX {
+                return Err(std::io::Error::other("the file is larger than 1 GB"));
+            }
             Ok(())
         };
         let result = copy()
@@ -320,11 +325,17 @@ async fn source_install(app: AppHandle, path: String) -> CmdResult<SourceInfo> {
                 .map_err(err)?;
             s
         } else {
-            let meta = std::fs::metadata(&path).map_err(err)?;
-            if meta.len() > 256 * 1024 {
+            use std::io::Read;
+            let mut s = String::new();
+            std::fs::File::open(&path)
+                .map_err(err)?
+                .take(256 * 1024 + 1)
+                .read_to_string(&mut s)
+                .map_err(err)?;
+            if s.len() > 256 * 1024 {
                 return Err("that file is too large to be a source extension".to_string());
             }
-            std::fs::read_to_string(&path).map_err(err)?
+            s
         };
         app.state::<AppState>().sources.install(&text).map_err(err)
     })

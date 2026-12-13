@@ -66,6 +66,8 @@ content server, Kavita, Komga or a public library feed.
 Other catalogs can be added with *source extensions*: small JSON files that describe a
 catalog and its settings. See [docs/source-extensions.md](docs/source-extensions.md).
 
+See [SECURITY.md](SECURITY.md) for how the app handles logins and untrusted content.
+
 ## License
 
 MIT. The foliate-js reader engine is MIT licensed by John Factotum. The Literata and Hanken Grotesk fonts in `ui/fonts` are under the SIL Open Font License.
