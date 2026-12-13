@@ -73,7 +73,7 @@ async function tagCommit() {
 async function verify(id, step) {
   const { data } = await gh('GET', `${repo}/releases/${id}`)
   if (!data.draft) fail(`${tag} is published (seen before ${step}); not touching it`)
-  if (data.tag_name !== tag) fail(`release ${id} is now tagged ${data.tag_name}, expected ${tag}`)
+  if (step !== 're-targeting' && data.tag_name !== tag) fail(`release ${id} is now tagged ${data.tag_name}, expected ${tag}`)
   const at = await tagCommit()
   if (at && at !== SHA) fail(`tag ${tag} points at ${at}, not this build (${SHA})`)
   return data
@@ -86,7 +86,12 @@ for (const name of await readdir(DIST)) {
 }
 if (!files.length) fail(`no files in ${DIST}`)
 
-let release = (await all(`${repo}/releases`)).find(r => r.tag_name === tag)
+const releases = await all(`${repo}/releases`)
+// A draft whose tag name was lost (GitHub resets it on some edits) is found by
+// its title; the PATCH below gives it the tag name back.
+let release =
+  releases.find(r => r.tag_name === tag) ??
+  releases.find(r => r.draft && r.name === `Better Bookshelf v${version}` && r.tag_name.startsWith('untagged-'))
 if (!release) {
   const at = await tagCommit()
   if (at && at !== SHA) fail(`tag ${tag} points at ${at}, not this build (${SHA})`)
@@ -108,7 +113,8 @@ const id = release.id
 const oldAssets = await all(`${repo}/releases/${id}/assets`)
 
 await verify(id, 're-targeting')
-await gh('PATCH', `${repo}/releases/${id}`, { body: { target_commitish: SHA } })
+// Send tag_name too: a draft PATCHed without it loses its tag name.
+await gh('PATCH', `${repo}/releases/${id}`, { body: { tag_name: tag, target_commitish: SHA } })
 
 for (const asset of oldAssets) {
   await verify(id, `removing ${asset.name}`)
