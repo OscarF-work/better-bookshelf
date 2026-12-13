@@ -202,44 +202,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
       - name: Attach installers to the draft release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           SHA: ${{ github.sha }}
-        run: |
-          set -euo pipefail
-          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
-          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::unexpected version '$VERSION'"; exit 1
-          fi
-          TAG="v$VERSION"
-          # This token can see drafts, so a failed lookup is a real error.
-          release() { gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\")"; }
-          # If the tag exists (pushed by hand, or from a published release) it
-          # must point at the commit this run built.
-          TAG_SHA=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha 2>/dev/null || true)
-          if [ -n "$TAG_SHA" ] && [ "$TAG_SHA" != "$SHA" ]; then
-            echo "::error::tag $TAG points at $TAG_SHA, not this build ($SHA)."; exit 1
-          fi
-          INFO=$(release)
-          if [ -z "$INFO" ]; then
-            gh release create "$TAG" --draft --target "$SHA" \
-              --title "Better Bookshelf v$VERSION" \
-              --notes "Download the installer for your platform below. Windows: .exe (or .msi). macOS: .dmg. Linux: .AppImage, .deb or .rpm. Android: .apk."
-            INFO=$(release)
-          fi
-          ID=$(jq -r .id <<<"$INFO")
-          if [ "$(jq -r .draft <<<"$INFO")" != true ]; then
-            echo "::error::$TAG is already published; not touching it."; exit 1
-          fi
-          # Pin the draft to this build's commit and replace its files with this build's.
-          gh api -X PATCH "repos/$GH_REPO/releases/$ID" -f target_commitish="$SHA" >/dev/null
-          for asset in $(gh api "repos/$GH_REPO/releases/$ID/assets?per_page=100" --jq '.[].id'); do
-            gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset"
-          done
-          # Last check right before writing.
-          if [ "$(gh api "repos/$GH_REPO/releases/$ID" --jq .draft)" != true ]; then
-            echo "::error::$TAG was published during this run; stopping."; exit 1
-          fi
-          gh release upload "$TAG" dist/*
+        run: node scripts/publish-release.mjs dist

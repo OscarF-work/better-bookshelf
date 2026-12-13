@@ -44,7 +44,7 @@ fn vet(netloc: &str, policy: Policy, local_only: bool) -> std::io::Result<Vec<So
     if local_only {
         let local: Vec<SocketAddr> = addrs
             .into_iter()
-            .filter(|a| is_private_ip(a.ip()))
+            .filter(|a| is_cleartext_ok(a.ip()))
             .collect();
         if local.is_empty() {
             return Err(std::io::Error::other(CLEARTEXT_BLOCKED));
@@ -144,6 +144,31 @@ pub fn is_private_ip(ip: IpAddr) -> bool {
                 || (s[0] == 0x2001 && s[1] < 0x200) // Teredo, ORCHID, benchmarking
                 || (s[0] == 0x2001 && s[1] == 0xdb8) // documentation
                 || s[0] == 0x100 && s[1..4] == [0; 3] // discard
+        }
+    }
+}
+
+/// Addresses that a login may be sent to over plain HTTP: only ones that
+/// certainly stay on this machine or the local network. Translation and
+/// tunnelling prefixes (NAT64, 6to4, Teredo, IPv4-compatible) are refused,
+/// because where they end up can't be checked.
+pub fn is_cleartext_ok(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        IpAddr::V6(v) => {
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return is_cleartext_ok(IpAddr::V4(v4));
+            }
+            let s = v.segments();
+            v.is_loopback()
+                || (s[0] & 0xfe00) == 0xfc00 // unique local
+                || (s[0] & 0xffc0) == 0xfe80 // link local
         }
     }
 }
@@ -443,6 +468,18 @@ mod tests {
         // Cleartext logins only to addresses that really are local.
         assert!(vet("127.0.0.1:9", lan, true).is_ok());
         assert!(vet("93.184.215.14:80", lan, true).is_err());
+        for ip in [
+            "64:ff9b:1::a00:1",
+            "64:ff9b::a00:1",
+            "2002:a00:1::1",
+            "::a00:1",
+            "2001::1",
+        ] {
+            assert!(!is_cleartext_ok(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["192.168.1.2", "::1", "fd00::1", "::ffff:10.0.0.1"] {
+            assert!(is_cleartext_ok(ip.parse().unwrap()), "{ip}");
+        }
         assert!(is_private_ip("64:ff9b:1::5db8:d70e".parse().unwrap()));
         assert!(!is_private_ip("64:ff9b::5db8:d70e".parse().unwrap()));
         for ip in [
