@@ -1,4 +1,4 @@
-import { api } from './api.js'
+import { api, isAndroid } from './api.js'
 import { $, $$, h, toast, debounce, coverColor, pct, prefs } from './util.js'
 
 const FORMAT_LABELS = {
@@ -59,7 +59,11 @@ export async function initLibrary({ openBook }) {
     if (p.type === 'enter' || p.type === 'over') main.classList.add('dragging')
     else main.classList.remove('dragging')
     if (p.type === 'drop' && p.paths?.length && !$('#library-view').hidden) {
-      report(await api.importPaths(p.paths))
+      try {
+        report(await api.importPaths(p.paths))
+      } catch (e) {
+        toast(`Import failed: ${e}`)
+      }
     }
   }).catch(() => {})
 
@@ -149,7 +153,6 @@ function renderBooks() {
   list.hidden = empty
   list.replaceChildren(...state.books.map(book => h('button', {
     class: 'card',
-    title: book.title,
     onclick: e => (e.target.closest('.info') ? showDetails(book.id) : onOpenBook(book)),
     oncontextmenu: e => { e.preventDefault(); showDetails(book.id) },
   },
@@ -240,7 +243,9 @@ function closeDetails() {
 }
 
 async function importFiles() {
-  const picked = await api.pickFiles(state.extensions)
+  // Android's picker filters by MIME type and knows none for fb2, azw3, ...,
+  // so an extension filter would hide those books; let Rust sniff the format.
+  const picked = await api.pickFiles(isAndroid ? [] : state.extensions)
   if (!picked) return
   const paths = Array.isArray(picked) ? picked : [picked]
   // Android returns content:// URIs that Rust can't open directly.
@@ -251,9 +256,11 @@ async function importFiles() {
     $('#import-status').hidden = false
     $('#import-status').textContent = `Importing ${i + 1} of ${content.length}`
     try {
-      const bytes = await api.readFile(uri)
-      const name = decodeURIComponent(uri.split('/').pop().split(':').pop()) || 'book'
-      results.push(await api.importBytes(name, bytes))
+      // Document ids are often encoded paths ("primary%3ABooks%2Fx.epub"): decode first.
+      let last = uri.split('/').pop()
+      try { last = decodeURIComponent(last) } catch {}
+      const name = last.split(/[/:]/).pop() || 'book'
+      results.push(await api.importUri(uri, name))
     } catch (e) {
       results.push({ status: 'failed', path: uri, error: String(e) })
     }

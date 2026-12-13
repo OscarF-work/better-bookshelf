@@ -132,15 +132,23 @@ fn sniff(path: &Path) -> Result<Option<Format>> {
 /// Extract whatever metadata the file offers. Never fails on missing
 /// fields; the title falls back to the file name.
 pub fn extract_metadata(path: &Path, format: Format) -> Result<BookMetadata> {
-    let mut meta = match format {
-        Format::Epub => epub::metadata(path)?,
-        Format::Fb2 => fb2::metadata_from_bytes(&std::fs::read(path)?)?,
-        Format::Fbz => fb2::metadata_from_zip(path)?,
-        Format::Cbz => comic::metadata(path)?,
-        Format::Pdf => pdf::metadata(path).unwrap_or_default(),
-        Format::Mobi | Format::Azw3 => mobi::metadata(path).unwrap_or_default(),
-        Format::Cbr | Format::Txt => BookMetadata::default(),
-    };
+    // Third-party parsers (mobi, lopdf) can panic on malformed input; a panic
+    // here would otherwise poison the app's library mutex.
+    let parsed = std::panic::catch_unwind(|| -> Result<BookMetadata> {
+        Ok(match format {
+            Format::Epub => epub::metadata(path)?,
+            Format::Fb2 => fb2::metadata_from_bytes(&std::fs::read(path)?)?,
+            Format::Fbz => fb2::metadata_from_zip(path)?,
+            Format::Cbz => comic::metadata(path)?,
+            Format::Pdf => pdf::metadata(path).unwrap_or_default(),
+            Format::Mobi | Format::Azw3 => mobi::metadata(path).unwrap_or_default(),
+            Format::Cbr | Format::Txt => BookMetadata::default(),
+        })
+    });
+    let mut meta = parsed.map_err(|_| Error::Malformed {
+        format: format.as_str(),
+        reason: "parser panicked".into(),
+    })??;
     if meta.title.as_deref().is_none_or(|t| t.trim().is_empty()) {
         meta.title = Some(title_from_filename(path));
     }

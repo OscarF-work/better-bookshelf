@@ -124,10 +124,32 @@ pub fn sanitize_filename(s: &str) -> String {
             c => c,
         })
         .collect();
-    let trimmed = cleaned.trim().trim_end_matches('.').trim();
-    let mut out: String = trimmed.chars().take(120).collect();
+    // Limit by bytes, not chars: most file systems cap a name at 255 bytes,
+    // and CJK titles take 3 bytes per char in UTF-8.
+    let mut out = String::new();
+    for c in cleaned.trim().chars() {
+        if out.len() + c.len_utf8() > 150 {
+            break;
+        }
+        out.push(c);
+    }
+    let mut out = out.trim().trim_end_matches('.').trim().to_string();
     if out.is_empty() {
         out = "book".into();
+    }
+    // Windows refuses device names as file names, with or without an extension.
+    let stem = out
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        out.insert(0, '_');
     }
     out
 }
@@ -150,10 +172,11 @@ impl Library {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version < 1 {
-            self.conn.execute_batch(MIGRATION_1)?;
+            // One transaction, so a crash mid-migration cannot leave half a schema.
+            self.conn.execute_batch(&format!(
+                "BEGIN; {MIGRATION_1} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
+            ))?;
         }
-        self.conn
-            .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
         Ok(())
     }
 
@@ -221,11 +244,17 @@ impl Library {
         let id = self.conn.last_insert_rowid();
         if let Some((bytes, ext)) = &meta.cover {
             let cover = self.covers_dir().join(format!("{id}.{ext}"));
-            std::fs::write(&cover, bytes)?;
-            self.conn.execute(
-                "UPDATE books SET cover_path = ?1 WHERE id = ?2",
-                params![cover.to_string_lossy(), id],
-            )?;
+            // A missing cover is not worth failing the import (and leaving an
+            // orphan row whose hash blocks re-importing the file).
+            match std::fs::write(&cover, bytes) {
+                Ok(()) => {
+                    self.conn.execute(
+                        "UPDATE books SET cover_path = ?1 WHERE id = ?2",
+                        params![cover.to_string_lossy(), id],
+                    )?;
+                }
+                Err(e) => tracing::warn!("could not write cover {}: {e}", cover.display()),
+            }
         }
         self.get_book(id)
     }
@@ -470,5 +499,10 @@ mod tests {
     fn sanitizes() {
         assert_eq!(sanitize_filename("a/b:c?. "), "a_b_c_");
         assert_eq!(sanitize_filename("   "), "book");
+        assert_eq!(sanitize_filename("con"), "_con");
+        assert_eq!(sanitize_filename("Com1.tar"), "_Com1.tar");
+        assert_eq!(sanitize_filename("Console"), "Console");
+        let long = sanitize_filename(&"字".repeat(200));
+        assert!(long.len() <= 150 && long.chars().all(|c| c == '字'));
     }
 }

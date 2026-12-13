@@ -1,6 +1,7 @@
 //! Tauri shell: exposes the library core to the web UI as commands.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use library_core::db::{BookQuery, MetadataPatch};
@@ -104,30 +105,86 @@ async fn import_paths(app: AppHandle, paths: Vec<String>) -> CmdResult<Vec<Impor
     .map_err(err)?
 }
 
-/// Import a file whose bytes the UI read itself (Android content:// URIs).
+/// Import a file the platform only exposes as a URI (Android content:// URIs
+/// from the file picker). Rust copies it through the fs plugin, so the book's
+/// bytes never cross the IPC bridge (as a JSON number array they would take
+/// several times the file size in webview memory). `name` is the display
+/// name the UI derived from the URI; it only feeds the temp file name.
 #[tauri::command]
-async fn import_bytes(app: AppHandle, name: String, bytes: Vec<u8>) -> CmdResult<ImportOutcome> {
+async fn import_uri(app: AppHandle, uri: String, name: String) -> CmdResult<ImportOutcome> {
+    use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
+    if !uri.starts_with("content://") {
+        return Err(format!("not a content URI: {uri}"));
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = app.path().app_cache_dir().map_err(err)?.join("import");
+        // A fresh directory per call so concurrent imports of same-named files don't collide.
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let dir = app
+            .path()
+            .app_cache_dir()
+            .map_err(err)?
+            .join("import")
+            .join(format!(
+                "{}-{}",
+                std::process::id(),
+                COUNTER.fetch_add(1, Ordering::Relaxed)
+            ));
         std::fs::create_dir_all(&dir).map_err(err)?;
-        let safe = library_core::db::sanitize_filename(&name);
-        let tmp = dir.join(safe);
-        std::fs::write(&tmp, &bytes).map_err(err)?;
-        let mut out = run_import(&app, std::slice::from_ref(&tmp))?;
-        let _ = std::fs::remove_file(&tmp);
-        out.pop().ok_or_else(|| "nothing imported".to_string())
+        let tmp = dir.join(temp_file_name(&name));
+        let copy = || -> std::io::Result<()> {
+            let path: FilePath = uri.parse().map_err(std::io::Error::other)?;
+            let mut opts = OpenOptions::new();
+            opts.read(true);
+            let mut src = app.fs().open(path, opts)?;
+            let mut dst = std::fs::File::create(&tmp)?;
+            std::io::copy(&mut src, &mut dst)?;
+            Ok(())
+        };
+        let result = copy()
+            .map_err(err)
+            .and_then(|()| run_import(&app, std::slice::from_ref(&tmp)));
+        let _ = std::fs::remove_dir_all(&dir);
+        result?.pop().ok_or_else(|| "nothing imported".to_string())
     })
     .await
     .map_err(err)?
 }
 
+/// Sanitize the stem and extension separately, so truncating a long name
+/// can't cut off the extension that format detection relies on.
+fn temp_file_name(name: &str) -> String {
+    use library_core::db::sanitize_filename;
+    let lower = name.to_ascii_lowercase();
+    let (stem, ext) = if lower.ends_with(".fb2.zip") {
+        (&name[..name.len() - ".fb2.zip".len()], "fb2.zip")
+    } else {
+        match name.rsplit_once('.') {
+            Some((s, e))
+                if !e.is_empty()
+                    && e.len() <= 8
+                    && e.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+            {
+                (s, e)
+            }
+            _ => (name, ""),
+        }
+    };
+    let stem = sanitize_filename(stem);
+    if ext.is_empty() {
+        stem
+    } else {
+        format!("{stem}.{}", ext.to_ascii_lowercase())
+    }
+}
+
 fn run_import(app: &AppHandle, files: &[PathBuf]) -> CmdResult<Vec<ImportOutcome>> {
     let state = app.state::<AppState>();
-    let mut lib = lock(&state)?;
     let total = files.len();
     let mut out = Vec::with_capacity(total);
     for (i, f) in files.iter().enumerate() {
-        let o = import_file(&mut lib, f);
+        // Lock per file, not for the whole batch: synchronous commands run on
+        // the main thread and would freeze the UI while waiting for the lock.
+        let o = import_file(&mut *lock(&state)?, f);
         let title = match &o {
             ImportOutcome::Added { book } => Some(book.title.clone()),
             _ => None,
@@ -170,7 +227,7 @@ pub fn run() {
             mark_opened,
             all_tags,
             import_paths,
-            import_bytes,
+            import_uri,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the application");

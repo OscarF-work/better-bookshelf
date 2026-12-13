@@ -12,17 +12,16 @@ export const api = {
   markOpened: id => invoke('mark_opened', { id }),
   allTags: () => invoke('all_tags'),
   importPaths: paths => invoke('import_paths', { paths }),
-  importBytes: (name, bytes) => invoke('import_bytes', { name, bytes: Array.from(bytes) }),
+  importUri: (uri, name) => invoke('import_uri', { uri, name }),
   onImportProgress: cb => T.event.listen('import-progress', e => cb(e.payload)),
   onDragDrop: cb => T.webview.getCurrentWebview().onDragDropEvent(e => cb(e.payload)),
   fileUrl: path => T.core.convertFileSrc(path),
   pickFiles: extensions => T.dialog.open({
     multiple: true,
-    filters: [{ name: 'Books', extensions }],
+    filters: extensions?.length ? [{ name: 'Books', extensions }] : undefined,
   }),
   pickFolder: () => T.dialog.open({ directory: true }),
   confirm: (msg, title) => T.dialog.ask(msg, { title, kind: 'warning' }),
-  readFile: path => T.fs.readFile(path),
 }
 
 export const isAndroid = /android/i.test(navigator.userAgent)

@@ -12,7 +12,8 @@ use crate::model::BookMetadata;
 
 fn read_entry(zip: &mut ZipArchive<File>, name: &str) -> Result<Vec<u8>> {
     let mut f = zip.by_name(name)?;
-    let mut buf = Vec::with_capacity(f.size() as usize);
+    // `size()` comes from the archive header; don't trust it for allocation.
+    let mut buf = Vec::with_capacity(f.size().min(16 << 20) as usize);
     f.read_to_end(&mut buf)?;
     Ok(buf)
 }

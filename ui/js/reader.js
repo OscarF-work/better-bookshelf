@@ -174,7 +174,13 @@ export async function openBook(b) {
   })
   applySettings()
   renderToc()
-  await view.init({ lastLocation: b.progress?.location, showTextStart: !b.progress })
+  try {
+    await view.init({ lastLocation: b.progress?.location, showTextStart: !b.progress })
+  } catch (e) {
+    // A stale or invalid saved location must not leave a blank reader.
+    console.warn('Could not restore reading position', e)
+    try { await view.goToFraction(b.progress?.fraction ?? 0) } catch { await view.renderer?.next?.() }
+  }
   api.markOpened(b.id).catch(() => {})
   return true
 }
