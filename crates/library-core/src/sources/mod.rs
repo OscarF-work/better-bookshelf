@@ -14,9 +14,10 @@ pub mod http;
 pub mod local;
 pub mod manifest;
 pub mod opds;
+pub mod opds2;
 pub mod registry;
 
 pub use local::{LocalFolder, Source, SourceEntry};
 pub use manifest::{Auth, SettingField, SettingKind, SourceManifest};
-pub use opds::{Acquisition, Feed, FeedEntry};
+pub use opds::{Acquisition, Feed, FeedEntry, FeedGroup};
 pub use registry::{SourceInfo, SourceRegistry};

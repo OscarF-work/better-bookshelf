@@ -1,8 +1,9 @@
-//! OPDS 1.x (Atom) catalog parsing.
+//! OPDS catalog parsing: OPDS 1.x (Atom XML) here, OPDS 2.0 (JSON) in
+//! [`super::opds2`]. [`parse`] looks at what the server sent and picks one.
 
 use serde::Serialize;
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::formats::xml::{self, Element};
 use crate::formats::Format;
 
@@ -26,6 +27,19 @@ pub struct FeedEntry {
     /// A sub-catalog to open (navigation entries, or a book's own detail feed).
     pub navigation: Option<String>,
     pub acquisitions: Vec<Acquisition>,
+    /// Index into [`Feed::groups`] for entries that belong to a group (OPDS 2).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub group: Option<usize>,
+}
+
+/// A titled section of a feed (OPDS 2 `groups`).
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct FeedGroup {
+    pub title: String,
+    /// How many items the catalog says the group has, if it says.
+    pub count: Option<u64>,
+    /// The group's own feed with everything in it.
+    pub more: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Default)]
@@ -35,6 +49,8 @@ pub struct Feed {
     pub entries: Vec<FeedEntry>,
     pub next: Option<String>,
     pub previous: Option<String>,
+    /// Sections whose entries carry `group: Some(index)`.
+    pub groups: Vec<FeedGroup>,
     /// Search link: either an OpenSearch description URL or a template.
     #[serde(skip)]
     pub search_link: Option<SearchLink>,
@@ -46,6 +62,71 @@ pub enum SearchLink {
     Template(String),
     /// An OpenSearch description document to fetch.
     Description(String),
+    /// An OPDS 2 RFC 6570 template such as `search.json{?query}`, expanded
+    /// first and then resolved against `base`.
+    UriTemplate { template: String, base: String },
+}
+
+impl SearchLink {
+    /// The search address for a query, for templates. `None` for a
+    /// description document, which has to be fetched first.
+    pub fn url_for(&self, query: &str) -> Option<String> {
+        match self {
+            SearchLink::Template(t) => Some(super::manifest::fill(
+                t,
+                &Default::default(),
+                Some(query),
+                true,
+            )),
+            SearchLink::UriTemplate { template, base } => {
+                resolve(base, &super::opds2::expand_uri_template(template, query))
+            }
+            SearchLink::Description(_) => None,
+        }
+    }
+}
+
+/// Read a catalog page in whichever OPDS version the server sent, judged by
+/// the content type and the first bytes of the body.
+pub fn parse(body: &[u8], url: &str, content_type: &str) -> Result<Feed> {
+    let ct = content_type.to_ascii_lowercase();
+    let start = body.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(body);
+    let start = &start[start
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(start.len())..];
+    if start.is_empty() {
+        return Err(Error::Invalid(
+            "the catalog address returned an empty page".into(),
+        ));
+    }
+    if start[0] == b'{' || start[0] == b'[' || (ct.contains("json") && start[0] != b'<') {
+        return super::opds2::parse_feed(body, url);
+    }
+    if start[0] == b'<' {
+        let head = String::from_utf8_lossy(&start[..start.len().min(512)]).to_ascii_lowercase();
+        if ct.contains("html") || head.contains("<!doctype html") || head.contains("<html") {
+            return Err(Error::Invalid(
+                "the address returned a web page, not an OPDS catalog. Check the catalog address."
+                    .into(),
+            ));
+        }
+        return parse_feed(body, url).map_err(|e| match e {
+            Error::Xml(m) => Error::Invalid(format!(
+                "the catalog sent XML that couldn't be read as an OPDS feed ({m})"
+            )),
+            e => e,
+        });
+    }
+    let what = if ct.trim().is_empty() {
+        "something without a content type".to_string()
+    } else {
+        format!("\"{}\"", ct.split(';').next().unwrap_or("").trim())
+    };
+    Err(Error::Invalid(format!(
+        "the address didn't return an OPDS catalog (it sent {what}). \
+         Catalogs must be OPDS 1 (Atom XML) or OPDS 2 (JSON)."
+    )))
 }
 
 pub fn format_for_mime(mime: &str) -> Option<Format> {
@@ -84,7 +165,7 @@ pub fn preference(f: Option<Format>) -> u8 {
     }
 }
 
-fn resolve(base: &str, href: &str) -> Option<String> {
+pub(crate) fn resolve(base: &str, href: &str) -> Option<String> {
     if href.starts_with("data:") {
         return Some(href.to_string());
     }
@@ -98,6 +179,20 @@ fn is_feed_type(t: &str) -> bool {
 
 pub fn parse_feed(body: &[u8], url: &str) -> Result<Feed> {
     let root = xml::parse(&xml::decode(body))?;
+    let root = match root.name.as_str() {
+        "feed" => root,
+        // An OPDS 1 "complete entry" document: a feed of one.
+        "entry" => Element {
+            name: "feed".into(),
+            children: vec![root],
+            ..Default::default()
+        },
+        other => {
+            return Err(Error::Invalid(format!(
+                "the catalog sent XML, but not an OPDS feed (its top element is <{other}>)"
+            )))
+        }
+    };
     let mut feed = Feed {
         url: url.to_string(),
         title: root
@@ -147,6 +242,7 @@ pub fn parse_feed(body: &[u8], url: &str) -> Result<Feed> {
             thumbnail: None,
             navigation: None,
             acquisitions: Vec::new(),
+            group: None,
         };
         let mut image = None;
         for l in e.children_named("link") {
@@ -188,23 +284,31 @@ pub fn parse_feed(body: &[u8], url: &str) -> Result<Feed> {
         if entry.thumbnail.is_none() {
             entry.thumbnail = image;
         }
-        // Prefer the formats we read best and drop paid links when free ones exist.
-        entry
-            .acquisitions
-            .sort_by_key(|a| (!a.open, preference(a.format)));
-        if entry
-            .acquisitions
-            .iter()
-            .any(|a| a.open && a.format.is_some())
-        {
-            entry.acquisitions.retain(|a| a.open);
-        }
-        if !entry.acquisitions.is_empty() {
-            entry.navigation = entry.navigation.filter(|_| false);
-        }
+        finish_entry(&mut entry);
         feed.entries.push(entry);
     }
+    if feed.title.is_empty() && feed.entries.len() == 1 {
+        feed.title = feed.entries[0].title.clone();
+    }
     Ok(feed)
+}
+
+/// Shared tidy-up for both OPDS versions.
+pub(crate) fn finish_entry(entry: &mut FeedEntry) {
+    // Prefer the formats we read best and drop paid links when free ones exist.
+    entry
+        .acquisitions
+        .sort_by_key(|a| (!a.open, preference(a.format)));
+    if entry
+        .acquisitions
+        .iter()
+        .any(|a| a.open && a.format.is_some())
+    {
+        entry.acquisitions.retain(|a| a.open);
+    }
+    if !entry.acquisitions.is_empty() {
+        entry.navigation = None;
+    }
 }
 
 /// Extract an Atom search template from an OpenSearch description document.
@@ -286,5 +390,37 @@ mod tests {
             parse_opensearch(osd.as_bytes(), "https://ex.org/osd.xml").as_deref(),
             Some("https://ex.org/opds/search?q={searchTerms}&p={startPage?}")
         );
+    }
+
+    #[test]
+    fn picks_the_right_parser() {
+        let u = "https://ex.org/feed";
+        let atom = parse(FEED.as_bytes(), u, "application/atom+xml").unwrap();
+        assert_eq!(atom.title, "Books: test");
+        // Servers that send the wrong content type are judged by the body.
+        let atom = parse(FEED.as_bytes(), u, "application/octet-stream").unwrap();
+        assert_eq!(atom.entries.len(), 2);
+        let json = r#"  {"metadata":{"title":"J"},"publications":[]}"#;
+        assert_eq!(parse(json.as_bytes(), u, "text/plain").unwrap().title, "J");
+        assert_eq!(
+            parse(json.as_bytes(), u, "application/opds+json")
+                .unwrap()
+                .title,
+            "J"
+        );
+
+        let err = |body: &str, ct: &str| parse(body.as_bytes(), u, ct).unwrap_err().to_string();
+        assert!(
+            err("<!DOCTYPE html><html><body>hi</body></html>", "text/html").contains("web page")
+        );
+        assert!(err("", "application/atom+xml").contains("empty"));
+        assert!(err("%PDF-1.4", "application/pdf").contains("\"application/pdf\""));
+        assert!(err("<rss><channel/></rss>", "application/rss+xml").contains("<rss>"));
+        assert!(err("<feed><entry></x>", "application/atom+xml").contains("couldn't be read"));
+        let entry = r#"<entry xmlns="http://www.w3.org/2005/Atom"><title>One</title>
+          <link rel="http://opds-spec.org/acquisition" type="application/epub+zip" href="/1.epub"/></entry>"#;
+        let f = parse(entry.as_bytes(), u, "application/atom+xml;type=entry").unwrap();
+        assert_eq!(f.entries[0].title, "One");
+        assert!(err(r#"{"md5":"x"}"#, "application/json").contains("not an OPDS 2"));
     }
 }

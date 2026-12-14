@@ -79,8 +79,8 @@ cargo run -p library-core --example import -- <library-dir> <file-or-folder>...
 
 **Find books** in the sidebar searches and browses online catalogs and adds books to your
 library in one step. Project Gutenberg and Standard Ebooks are built in (Standard Ebooks asks
-for your Patrons Circle email). Any OPDS catalog can be added by address, such as a Calibre
-content server, Kavita, Komga or a public library feed.
+for your Patrons Circle email). Any OPDS catalog (OPDS 1 Atom or OPDS 2 JSON) can be added by address, such as a
+Calibre content server, Kavita, Komga or a public library feed.
 
 Other catalogs can be added with *source extensions*: small JSON files that describe a
 catalog and its settings. See [docs/source-extensions.md](docs/source-extensions.md).

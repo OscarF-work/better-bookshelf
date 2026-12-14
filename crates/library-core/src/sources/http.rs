@@ -295,7 +295,7 @@ pub fn get_feed(url: &str, auth: Option<&(String, String)>, policy: Policy) -> R
     let resp = request(
         url,
         auth,
-        "application/atom+xml;profile=opds-catalog, application/atom+xml, application/opensearchdescription+xml, application/xml;q=0.9, */*;q=0.5",
+        "application/atom+xml;profile=opds-catalog, application/opds+json, application/atom+xml, application/opds-publication+json, application/opensearchdescription+xml, application/xml;q=0.9, application/json;q=0.9, */*;q=0.5",
         policy,
         FEED_DEADLINE,
     )?;

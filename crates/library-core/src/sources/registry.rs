@@ -343,7 +343,7 @@ impl SourceRegistry {
         let auth = Self::auth_for(&m, &vals, &root, &target);
         let policy = Self::policy(&root);
         let resp = http::get_feed(&target, auth.as_ref(), policy)?;
-        let mut feed = opds::parse_feed(&resp.body, &resp.final_url)?;
+        let mut feed = opds::parse(&resp.body, &resp.final_url, &resp.content_type)?;
         if !policy.allow_private {
             // The UI loads thumbnails directly; keep them off the local network.
             for e in &mut feed.entries {
@@ -374,29 +374,36 @@ impl SourceRegistry {
         let url = match m.search_url(&vals, query) {
             Some(u) => u?,
             None => {
-                let template = self.discover_search(&m, &vals, &root)?;
                 // A template from the server only gets the search terms,
                 // never the user's saved settings.
-                manifest::fill(&template, &Settings::new(), Some(query), true)
+                self.discover_search(&m, &vals, &root)?
+                    .url_for(query)
+                    .ok_or_else(|| Error::Invalid("this catalog's search link is invalid".into()))?
             }
         };
         self.browse(id, Some(&url))
     }
 
-    fn discover_search(&self, m: &SourceManifest, vals: &Settings, root: &str) -> Result<String> {
+    fn discover_search(
+        &self,
+        m: &SourceManifest,
+        vals: &Settings,
+        root: &str,
+    ) -> Result<SearchLink> {
         let auth = Self::auth_for(m, vals, root, root);
         let policy = Self::policy(root);
         let resp = http::get_feed(root, auth.as_ref(), policy)?;
-        let feed = opds::parse_feed(&resp.body, &resp.final_url)?;
+        let feed = opds::parse(&resp.body, &resp.final_url, &resp.content_type)?;
         match feed.search_link {
-            Some(SearchLink::Template(t)) => Ok(t),
             Some(SearchLink::Description(d)) => {
                 check_http(&d)?;
                 let auth = Self::auth_for(m, vals, root, &d);
                 let osd = http::get_feed(&d, auth.as_ref(), policy)?;
                 opds::parse_opensearch(&osd.body, &osd.final_url)
+                    .map(SearchLink::Template)
                     .ok_or_else(|| Error::Invalid("this catalog doesn't support search".into()))
             }
+            Some(link) => Ok(link),
             None => Err(Error::Invalid(
                 "this catalog doesn't support search. Browse it instead.".into(),
             )),
@@ -578,5 +585,100 @@ mod tests {
         reg.remove("home").unwrap();
         assert_eq!(reg.list().len(), 4);
         assert!(reg.add_catalog("x", "ftp://a", "", "").is_err());
+    }
+
+    /// Serve `n` requests, answering each from `route(path)` with
+    /// (content type, body). Returns the base address and the requests seen.
+    fn serve(
+        n: usize,
+        route: fn(&str) -> (&'static str, String),
+    ) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..n {
+                let (mut c, _) = l.accept().unwrap();
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let mut req = String::new();
+                loop {
+                    let mut line = String::new();
+                    r.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                    req.push_str(&line);
+                }
+                let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                let (ct, body) = route(&path);
+                write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                seen.push(req);
+            }
+            seen
+        });
+        (addr, h)
+    }
+
+    #[test]
+    fn opds2_catalog_browse_and_search() {
+        fn route(path: &str) -> (&'static str, String) {
+            if path.starts_with("/opds/search.json") {
+                (
+                    "application/opds+json",
+                    r#"{"metadata":{"title":"Results"},"publications":[
+                      {"metadata":{"title":"Found"},"links":[
+                        {"rel":"http://opds-spec.org/acquisition","href":"../files/f.epub","type":"application/epub+zip"}]}]}"#
+                        .into(),
+                )
+            } else {
+                (
+                    "application/opds+json; charset=utf-8",
+                    r#"{"metadata":{"title":"Home"},
+                      "links":[{"rel":"search","href":"search.json{?query}","type":"application/opds+json","templated":true}],
+                      "groups":[{"metadata":{"title":"Books","numberOfItems":3},"publications":[]}]}"#
+                        .into(),
+                )
+            }
+        }
+        let (base, h) = serve(3, route);
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = SourceRegistry::open(tmp.path()).unwrap();
+        let ext = format!(
+            r#"{{"id":"j","name":"J","catalog":"{base}/opds/root.json",
+              "settings":[{{"key":"key","label":"Key","type":"password"}}],
+              "auth":{{"type":"header","name":"X-Key","value":"{{settings.key}}"}}}}"#
+        );
+        reg.install(&ext).unwrap();
+        let mut v = BTreeMap::new();
+        v.insert("key".into(), Some("k1".into()));
+        reg.save_settings("j", v).unwrap();
+
+        let home = reg.browse("j", None).unwrap();
+        assert_eq!(home.title, "Home");
+        assert_eq!(home.groups.len(), 1);
+        assert_eq!(home.groups[0].count, Some(3));
+
+        // No `search` in the extension: the feed's templated link is used.
+        let found = reg.search("j", "war & peace").unwrap();
+        assert_eq!(found.entries[0].title, "Found");
+        assert_eq!(
+            found.entries[0].acquisitions[0].url,
+            format!("{base}/files/f.epub")
+        );
+
+        let seen = h.join().unwrap();
+        assert!(
+            seen[2].starts_with("GET /opds/search.json?query=war%20%26%20peace "),
+            "{}",
+            seen[2]
+        );
+        assert!(seen.iter().all(|r| r.to_lowercase().contains("x-key: k1")));
+        assert!(seen[0].contains("application/opds+json"));
     }
 }
