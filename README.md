@@ -15,6 +15,16 @@ It's like Calibre, with a cleaner UI. Built with a Rust core and a Tauri 2 shell
 | TXT | file name as title | ✓ (wrapped as FB2) |
 | CBR | stored only | not yet (RAR) |
 
+## Reading
+
+- Themes: Paper, Sepia, Vellum, Library green, Dark, Lamplight, Black and your own colours, with an option to follow the system's light and dark mode.
+- Fonts (Literata and Atkinson Hyperlegible are built in), size, line, paragraph, letter and word spacing, bolder text, margins, page width, one or two pages, or scrolling.
+- Highlights in four colours or underlined, notes, and bookmarks, kept in the library database. Export them as Markdown.
+- Footnotes open in a popup. Select a word to look it up on Wiktionary and Wikipedia.
+- Read aloud with the system's voices, with a sleep timer (desktop).
+- The footer shows percent, time left in the chapter or book, page, or the clock. Chapter marks on the progress bar, and Back after a jump.
+- Click or tap the middle of the page to hide the bars. Press ? for keyboard shortcuts.
+
 ## Layout
 
 ```
@@ -70,7 +80,7 @@ See [SECURITY.md](SECURITY.md) for how the app handles logins and untrusted cont
 
 ## License
 
-MIT. The foliate-js reader engine is MIT licensed by John Factotum. The Literata and Hanken Grotesk fonts in `ui/fonts` are under the SIL Open Font License.
+MIT. The foliate-js reader engine is MIT licensed by John Factotum. The Literata, Hanken Grotesk and Atkinson Hyperlegible fonts in `ui/fonts` are under the SIL Open Font License.
 
 ## Releases
 

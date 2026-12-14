@@ -49,3 +49,43 @@ pub struct ReadingProgress {
     pub location: String,
     pub fraction: f64,
 }
+
+/// A highlight (with an optional note) or a bookmark in a book.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Annotation {
+    pub id: i64,
+    pub book_id: i64,
+    /// "highlight" or "bookmark".
+    pub kind: String,
+    /// Where it is, as the reader understands it (an EPUB CFI).
+    pub location: String,
+    pub color: Option<String>,
+    /// How a highlight is drawn: "highlight", "underline", ...
+    pub style: Option<String>,
+    /// The highlighted text, or a snippet at a bookmark.
+    pub text: String,
+    pub note: String,
+    /// Chapter title at the annotation, for grouping and export.
+    pub chapter: String,
+    /// Position in the book, 0.0..=1.0, for sorting.
+    pub fraction: Option<f64>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// What the reader sends to add (`id` None) or change an annotation.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AnnotationInput {
+    pub id: Option<i64>,
+    pub kind: String,
+    pub location: String,
+    pub color: Option<String>,
+    pub style: Option<String>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub chapter: String,
+    pub fraction: Option<f64>,
+}

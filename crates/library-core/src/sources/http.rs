@@ -302,6 +302,23 @@ pub fn get_feed(url: &str, auth: Option<&(String, String)>, policy: Policy) -> R
     read_limited(resp, MAX_FEED_BYTES)
 }
 
+/// Fetch a small JSON document from a public address. Returns None for 404.
+pub fn get_json(url: &str) -> Result<Option<Vec<u8>>> {
+    match request(
+        url,
+        None,
+        "application/json",
+        Policy {
+            allow_private: false,
+        },
+        Duration::from_secs(20),
+    ) {
+        Ok(resp) => Ok(Some(read_limited(resp, 2 * 1024 * 1024)?.body)),
+        Err(Error::Network(m)) if m.contains("error 404") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 /// Fetch a small image. Returns (content type, bytes).
 pub fn get_image(
     url: &str,
