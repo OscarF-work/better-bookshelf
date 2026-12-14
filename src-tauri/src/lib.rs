@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use library_core::db::{BookQuery, MetadataPatch};
 use library_core::import::{import_file, scan_folder, ImportOutcome};
 use library_core::sources::{Feed, SourceInfo, SourceRegistry};
-use library_core::{Annotation, AnnotationInput, Book, Library, ReadingProgress};
+use library_core::{Annotation, AnnotationInput, Book, Library, ReadingProgress, Shelf};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -92,6 +92,98 @@ fn mark_opened(state: State<AppState>, id: i64) -> CmdResult<()> {
 #[tauri::command]
 fn all_tags(state: State<AppState>) -> CmdResult<Vec<(String, i64)>> {
     lock(&state)?.all_tags().map_err(err)
+}
+
+#[tauri::command]
+fn shelves_list(state: State<AppState>) -> CmdResult<Vec<Shelf>> {
+    lock(&state)?.shelves().map_err(err)
+}
+
+#[tauri::command]
+fn shelf_create(state: State<AppState>, name: String, color: Option<String>) -> CmdResult<Shelf> {
+    lock(&state)?
+        .create_shelf(&name, color.as_deref())
+        .map_err(err)
+}
+
+#[tauri::command]
+fn shelf_rename(state: State<AppState>, id: i64, name: String) -> CmdResult<Shelf> {
+    lock(&state)?.rename_shelf(id, &name).map_err(err)
+}
+
+#[tauri::command]
+fn shelf_set_color(state: State<AppState>, id: i64, color: Option<String>) -> CmdResult<Shelf> {
+    lock(&state)?
+        .set_shelf_color(id, color.as_deref())
+        .map_err(err)
+}
+
+#[tauri::command]
+fn shelf_delete(state: State<AppState>, id: i64) -> CmdResult<()> {
+    lock(&state)?.delete_shelf(id).map_err(err)
+}
+
+#[tauri::command]
+fn shelves_reorder(state: State<AppState>, ids: Vec<i64>) -> CmdResult<Vec<Shelf>> {
+    lock(&state)?.reorder_shelves(&ids).map_err(err)
+}
+
+#[tauri::command]
+fn shelf_add_books(state: State<AppState>, shelf_id: i64, book_ids: Vec<i64>) -> CmdResult<usize> {
+    lock(&state)?.add_to_shelf(shelf_id, &book_ids).map_err(err)
+}
+
+#[tauri::command]
+fn shelf_remove_books(
+    state: State<AppState>,
+    shelf_id: i64,
+    book_ids: Vec<i64>,
+) -> CmdResult<usize> {
+    lock(&state)?
+        .remove_from_shelf(shelf_id, &book_ids)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn shelf_move_books(
+    state: State<AppState>,
+    from: i64,
+    to: i64,
+    book_ids: Vec<i64>,
+) -> CmdResult<usize> {
+    lock(&state)?
+        .move_to_shelf(from, to, &book_ids)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn books_set_hidden(state: State<AppState>, book_ids: Vec<i64>, hidden: bool) -> CmdResult<usize> {
+    lock(&state)?.set_hidden(&book_ids, hidden).map_err(err)
+}
+
+#[tauri::command]
+fn books_set_finished(
+    state: State<AppState>,
+    book_ids: Vec<i64>,
+    finished: bool,
+) -> CmdResult<usize> {
+    lock(&state)?.set_finished(&book_ids, finished).map_err(err)
+}
+
+#[tauri::command]
+fn books_add_tag(state: State<AppState>, book_ids: Vec<i64>, tag: String) -> CmdResult<usize> {
+    lock(&state)?.add_tag(&book_ids, &tag).map_err(err)
+}
+
+#[tauri::command]
+fn books_remove_tag(state: State<AppState>, book_ids: Vec<i64>, tag: String) -> CmdResult<usize> {
+    lock(&state)?.remove_tag(&book_ids, &tag).map_err(err)
+}
+
+/// Delete books and their files; returns the ones that failed, with why.
+#[tauri::command]
+fn books_delete(state: State<AppState>, book_ids: Vec<i64>) -> CmdResult<Vec<(i64, String)>> {
+    Ok(lock(&state)?.delete_books(&book_ids))
 }
 
 #[tauri::command]
@@ -509,6 +601,20 @@ pub fn run() {
             set_progress,
             mark_opened,
             all_tags,
+            shelves_list,
+            shelf_create,
+            shelf_rename,
+            shelf_set_color,
+            shelf_delete,
+            shelves_reorder,
+            shelf_add_books,
+            shelf_remove_books,
+            shelf_move_books,
+            books_set_hidden,
+            books_set_finished,
+            books_add_tag,
+            books_remove_tag,
+            books_delete,
             import_paths,
             import_uri,
             sources_list,

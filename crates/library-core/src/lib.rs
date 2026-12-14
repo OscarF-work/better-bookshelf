@@ -7,9 +7,10 @@ pub mod formats;
 pub mod import;
 pub mod lookup;
 pub mod model;
+pub mod shelves;
 pub mod sources;
 
 pub use db::Library;
 pub use error::{Error, Result};
 pub use formats::{detect_format, extract_metadata, Format};
-pub use model::{Annotation, AnnotationInput, Book, BookMetadata, ReadingProgress};
+pub use model::{Annotation, AnnotationInput, Book, BookMetadata, ReadingProgress, Shelf};

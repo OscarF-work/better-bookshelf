@@ -40,6 +40,24 @@ pub struct Book {
     pub last_opened_at: Option<String>,
     pub progress: Option<ReadingProgress>,
     pub tags: Vec<String>,
+    /// Hidden books stay in the library but out of every view but "Hidden".
+    pub hidden: bool,
+    /// When the reader marked it finished.
+    pub finished_at: Option<String>,
+    /// Ids of the user shelves the book is on.
+    pub shelves: Vec<i64>,
+}
+
+/// A user-made shelf (a collection: books can be on several).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Shelf {
+    pub id: i64,
+    pub name: String,
+    /// One of the UI's bookcloth colours, as a CSS colour.
+    pub color: Option<String>,
+    pub position: i64,
+    /// Books on the shelf that aren't hidden.
+    pub count: i64,
 }
 
 /// Where the reader left off. `location` is opaque to the core

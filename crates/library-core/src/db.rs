@@ -62,6 +62,27 @@ CREATE TABLE annotations (
 CREATE INDEX idx_annotations_book ON annotations(book_id);
 "#;
 
+/// User shelves (a book can be on any number of them), hidden books and an
+/// explicit "finished" mark.
+const MIGRATION_3: &str = r#"
+CREATE TABLE shelves (
+    id          INTEGER PRIMARY KEY,
+    name        TEXT NOT NULL,
+    color       TEXT,
+    position    INTEGER NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE shelf_books (
+    shelf_id    INTEGER NOT NULL REFERENCES shelves(id) ON DELETE CASCADE,
+    book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    added_at    TEXT NOT NULL,
+    PRIMARY KEY (shelf_id, book_id)
+);
+CREATE INDEX idx_shelf_books_book ON shelf_books(book_id);
+ALTER TABLE books ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE books ADD COLUMN finished_at TEXT;
+"#;
+
 /// Authors are stored as one text column, separated by this character.
 const SEP: char = '\u{1f}';
 
@@ -81,8 +102,29 @@ pub struct BookQuery {
     pub search: Option<String>,
     pub format: Option<Format>,
     pub tag: Option<String>,
+    /// Only books on this user shelf.
+    #[serde(default)]
+    pub shelf: Option<i64>,
+    /// Hidden books are left out unless asked for.
+    #[serde(default)]
+    pub visibility: Visibility,
+    /// Only finished (`Some(true)`) or unfinished (`Some(false)`) books.
+    #[serde(default)]
+    pub finished: Option<bool>,
     #[serde(default)]
     pub sort: SortBy,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    /// Books that aren't hidden (the normal library view).
+    #[default]
+    Visible,
+    /// Only hidden books.
+    Hidden,
+    /// Everything.
+    All,
 }
 
 /// Fields a user can edit. `None` leaves a field unchanged.
@@ -103,10 +145,10 @@ pub struct MetadataPatch {
 
 pub struct Library {
     root: PathBuf,
-    conn: Connection,
+    pub(crate) conn: Connection,
 }
 
-fn now() -> String {
+pub(crate) fn now() -> String {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default()
@@ -194,7 +236,7 @@ impl Library {
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // Each step is one transaction, so a crash mid-migration cannot leave
         // half a schema.
-        for (target, sql) in [(1, MIGRATION_1), (2, MIGRATION_2)] {
+        for (target, sql) in [(1, MIGRATION_1), (2, MIGRATION_2), (3, MIGRATION_3)] {
             if version < target {
                 self.conn.execute_batch(&format!(
                     "BEGIN; {sql} PRAGMA user_version = {target}; COMMIT;"
@@ -299,6 +341,7 @@ impl Library {
             .optional()?
             .ok_or(Error::NotFound(id))?;
         book.tags = self.tags_for(id)?;
+        book.shelves = self.shelves_for(id)?;
         Ok(book)
     }
 
@@ -336,6 +379,23 @@ impl Library {
             sql.push_str(&format!(" AND b.format = ?{}", args.len() + 1));
             args.push(Box::new(f.as_str()));
         }
+        if let Some(shelf) = q.shelf {
+            sql.push_str(&format!(
+                " AND EXISTS (SELECT 1 FROM shelf_books s WHERE s.book_id = b.id AND s.shelf_id = ?{})",
+                args.len() + 1
+            ));
+            args.push(Box::new(shelf));
+        }
+        match q.visibility {
+            Visibility::Visible => sql.push_str(" AND b.hidden = 0"),
+            Visibility::Hidden => sql.push_str(" AND b.hidden = 1"),
+            Visibility::All => {}
+        }
+        match q.finished {
+            Some(true) => sql.push_str(" AND b.finished_at IS NOT NULL"),
+            Some(false) => sql.push_str(" AND b.finished_at IS NULL"),
+            None => {}
+        }
         if let Some(tag) = &q.tag {
             sql.push_str(&format!(
                 " AND EXISTS (SELECT 1 FROM book_tags t WHERE t.book_id = b.id AND t.tag = ?{})",
@@ -358,6 +418,7 @@ impl Library {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         for b in &mut books {
             b.tags = self.tags_for(b.id)?;
+            b.shelves = self.shelves_for(b.id)?;
         }
         Ok(books)
     }
@@ -606,6 +667,9 @@ fn row_to_book(r: &Row) -> rusqlite::Result<Book> {
             fraction: frac.unwrap_or(0.0),
         }),
         tags: Vec::new(),
+        hidden: r.get::<_, i64>("hidden")? != 0,
+        finished_at: r.get("finished_at")?,
+        shelves: Vec::new(),
     })
 }
 
@@ -745,8 +809,9 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
         assert!(lib.annotations(1).unwrap().is_empty());
+        assert!(lib.shelves().unwrap().is_empty());
     }
 
     #[test]
