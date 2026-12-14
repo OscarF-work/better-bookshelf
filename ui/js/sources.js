@@ -128,8 +128,19 @@ function render() {
 
   const list = h('div', { class: 'src-results' })
   if (st.busy && !st.page) list.append(h('p', { class: 'muted' }, 'Loading…'))
-  for (const entry of st.page?.entries ?? []) list.append(entryRow(entry))
-  if (st.page && !st.page.entries.length) list.append(h('p', { class: 'muted' }, 'Nothing here.'))
+  const entries = st.page?.entries ?? []
+  const groups = st.page?.groups ?? []
+  for (const entry of entries) if (entry.group == null) list.append(entryRow(entry))
+  // OPDS 2 catalogs can split a page into titled groups.
+  groups.forEach((g, i) => {
+    const items = entries.filter(e => e.group === i)
+    list.append(h('div', { class: 'src-group' },
+      h('h2', {}, g.title || 'Untitled', g.count != null ? h('span', { class: 'muted' }, ` · ${g.count}`) : null),
+      g.more ? h('button', { class: 'link', onclick: () => go({ kind: 'browse', url: g.more }) }, 'See all') : null))
+    for (const entry of items) list.append(entryRow(entry))
+    if (!items.length && !g.more) list.append(h('p', { class: 'muted small' }, 'The catalog sent no items for this group.'))
+  })
+  if (st.page && !entries.length && !groups.length) list.append(h('p', { class: 'muted' }, 'Nothing here.'))
 
   const pager = h('div', { class: 'src-pager' },
     st.page?.next ? h('button', { onclick: () => go({ kind: 'browse', url: st.page.next }) }, 'Next page') : null)
