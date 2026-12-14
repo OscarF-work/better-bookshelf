@@ -25,6 +25,15 @@ It's like Calibre, with a cleaner UI. Built with a Rust core and a Tauri 2 shell
 - The footer shows percent, time left in the chapter or book, page, or the clock. Chapter marks on the progress bar, and Back after a jump.
 - Click or tap the middle of the page to hide the bars. Press ? for keyboard shortcuts.
 
+## Organizing
+
+- Shelves: make your own (School, Summer reads…) with a colour. A book can sit on as many shelves as you like; deleting a shelf never deletes books.
+- Select several books with Ctrl/⌘-click, Shift-click, dragging a box across covers, the Select button, or a long-press on a phone. Then add them to a shelf, move them between shelves, hide them, mark them finished, tag or delete them.
+- Drag books onto a shelf in the sidebar (hold Shift to move them from the shelf you're in). Drag shelves to reorder them.
+- Right-click a book, a shelf or an empty spot for its options; on a phone use the ⋯ button or a long-press.
+- Hidden books stay out of All books, shelves and search until you unhide them from Hidden.
+- Ctrl/⌘+A selects everything shown, Esc clears the selection, Delete deletes it after asking.
+
 ## Layout
 
 ```

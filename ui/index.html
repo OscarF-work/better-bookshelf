@@ -14,7 +14,14 @@
       <nav id="shelves">
         <button class="shelf active" data-shelf="all">All books</button>
         <button class="shelf" data-shelf="reading">Continue reading</button>
+        <button class="shelf" data-shelf="finished" data-drop="finished" hidden><span>Finished</span><span class="count"></span></button>
+        <button class="shelf" data-shelf="hidden" data-drop="hidden" hidden><span>Hidden</span><span class="count"></span></button>
       </nav>
+      <div class="sidebar-section with-action">
+        <h2>Shelves</h2>
+        <button id="new-shelf" class="side-add" aria-label="New shelf" title="New shelf"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+      </div>
+      <nav id="user-shelves" aria-label="Your shelves"></nav>
       <h2 class="sidebar-section">Formats</h2>
       <nav id="format-shelves"></nav>
       <h2 class="sidebar-section">Tags</h2>
@@ -28,7 +35,7 @@
     </aside>
 
     <main id="library-main">
-      <header class="toolbar">
+      <header id="main-toolbar" class="toolbar">
         <button id="menu-btn" class="icon-btn only-narrow" aria-label="Shelves"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
         <input id="search" type="search" placeholder="Search title, author, series, tag…" autocomplete="off" />
         <select id="sort" aria-label="Sort">
@@ -37,6 +44,7 @@
           <option value="title">Title</option>
           <option value="author">Author</option>
         </select>
+        <button id="select-mode" class="icon-btn" aria-label="Select books" aria-pressed="false" title="Select books"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM7 10.2l2 2 4-4.4"/></svg></button>
         <div class="seg" role="group" aria-label="Layout">
           <button id="layout-grid" class="active" aria-label="Covers"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z"/></svg></button>
           <button id="layout-list" aria-label="List"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14M3 8h14M3 12h14M3 16h14"/></svg></button>
@@ -44,6 +52,7 @@
         <button id="import-files" class="primary">Add books</button>
         <button id="import-folder" class="only-wide">Add folder</button>
       </header>
+      <header id="select-bar" class="toolbar select-bar" role="toolbar" aria-label="Selected books" hidden></header>
 
       <div id="import-status" hidden></div>
       <div id="update-bar" role="status" hidden>
@@ -57,7 +66,9 @@
         <div class="shelf-head">
           <h1 id="shelf-title">All books</h1>
           <span id="shelf-count"></span>
+          <span id="shelf-actions"></span>
         </div>
+        <p id="shelf-note" class="shelf-note" hidden>Hidden books stay out of All books, your shelves and search. Select some and choose Unhide to bring them back.</p>
         <section id="continue" hidden>
           <h2>Pick up where you left off</h2>
           <div class="strip"></div>

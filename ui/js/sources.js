@@ -43,7 +43,8 @@ function renderSidebar() {
 function showView() {
   $('#library-scroll').hidden = true
   $('#sources-view').hidden = false
-  $$('#shelves .shelf, #format-shelves .shelf, #tag-shelves .shelf').forEach(b => b.classList.remove('active'))
+  document.dispatchEvent(new CustomEvent('sources-shown'))
+  $$('#shelves .shelf, #user-shelves .shelf, #format-shelves .shelf, #tag-shelves .shelf').forEach(b => b.classList.remove('active'))
   $('#sidebar').classList.remove('open')
 }
 
