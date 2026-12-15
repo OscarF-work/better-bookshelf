@@ -1,5 +1,5 @@
 // Find books: browse and search catalogs (built-in sources, OPDS catalogs
-// and installed source extensions), then add books to the library.
+// and installed source extensions, including web page sources), then add books to the library.
 import { api } from './api.js'
 import { $, $$, h, toast } from './util.js'
 
@@ -124,7 +124,7 @@ function render() {
   const nav = h('div', { class: 'src-nav' },
     st.history.length > 1 ? h('button', { onclick: back }, 'Back') : null,
     h('span', { class: 'src-crumb' }, st.page?.title || ''),
-    st.history.length > 1 ? h('button', { class: 'link', onclick: () => { st.history = []; go({ kind: 'browse', url: null }) } }, 'Catalog home') : null)
+    st.history.length > 1 ? h('button', { class: 'link', onclick: () => { st.history = []; go({ kind: 'browse', url: null }) } }, src.browsable ? 'Catalog home' : 'Start over') : null)
 
   const list = h('div', { class: 'src-results' })
   if (st.busy && !st.page) list.append(h('p', { class: 'muted' }, 'Loading…'))
@@ -140,7 +140,11 @@ function render() {
     for (const entry of items) list.append(entryRow(entry))
     if (!items.length && !g.more) list.append(h('p', { class: 'muted small' }, 'The catalog sent no items for this group.'))
   })
-  if (st.page && !entries.length && !groups.length) list.append(h('p', { class: 'muted' }, 'Nothing here.'))
+  if (st.page && !entries.length && !groups.length) {
+    // A web source with only a search page has nothing to show until a search.
+    const searchFirst = !src.browsable && st.history.length <= 1 && !currentQuery()
+    list.append(h('p', { class: 'muted' }, searchFirst ? `Search ${src.name} to find books.` : 'Nothing here.'))
+  }
 
   const pager = h('div', { class: 'src-pager' },
     st.page?.next ? h('button', { onclick: () => go({ kind: 'browse', url: st.page.next }) }, 'Next page') : null)
@@ -307,7 +311,7 @@ function showAddSource() {
     h('p', { class: 'muted' }, 'Any OPDS catalog works: a Calibre content server, Kavita, Komga, a public library feed and more.'),
     catalogForm,
     h('h3', { class: 'panel-sub' }, 'Install an extension'),
-    h('p', { class: 'muted' }, 'An extension is a small JSON file that describes a catalog and the settings it needs. Only install extensions from people you trust, and only use sources you have the right to download from.'),
+    h('p', { class: 'muted' }, 'An extension is a small JSON file that describes a catalog, or a website with a search page, and the settings it needs. Only install extensions from people you trust, and only use sources you have the right to download from.'),
     h('button', { onclick: installExtension }, 'Choose extension file…'),
   )
 }

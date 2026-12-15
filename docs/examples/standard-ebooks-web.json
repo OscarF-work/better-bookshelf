@@ -1,0 +1,23 @@
+{
+  "id": "standard-ebooks-web",
+  "name": "Standard Ebooks (website)",
+  "description": "Free public-domain ebooks from the Standard Ebooks website. No membership needed.",
+  "version": "1",
+  "homepage": "https://standardebooks.org",
+  "kind": "web",
+  "catalog": "https://standardebooks.org/ebooks",
+  "search": "https://standardebooks.org/ebooks?query={searchTerms}",
+  "results": {
+    "item": "ol.ebooks-list > li",
+    "title": "p:not(.author) > a > span",
+    "authors": "p.author [property='schema:name']",
+    "cover": "img",
+    "link": "p:not(.author) > a",
+    "next": "nav.pagination > a:last-of-type[href]"
+  },
+  "book": {
+    "title": "h1[property='schema:name']",
+    "authors": "[property='schema:author'] > [property='schema:name']",
+    "downloads": "#download a[property='schema:contentUrl']"
+  }
+}
