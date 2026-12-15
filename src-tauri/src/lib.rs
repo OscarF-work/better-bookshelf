@@ -9,7 +9,9 @@ use std::sync::Mutex;
 use library_core::db::{BookQuery, MetadataPatch};
 use library_core::import::{import_file, scan_folder, ImportOutcome};
 use library_core::sources::{Feed, SourceInfo, SourceRegistry};
-use library_core::{Annotation, AnnotationInput, Book, Library, ReadingProgress, Shelf};
+use library_core::{
+    Annotation, AnnotationInput, Book, Library, ReadingProgress, SeriesAssign, Shelf,
+};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -100,10 +102,30 @@ fn shelves_list(state: State<AppState>) -> CmdResult<Vec<Shelf>> {
 }
 
 #[tauri::command]
-fn shelf_create(state: State<AppState>, name: String, color: Option<String>) -> CmdResult<Shelf> {
+fn shelf_create(
+    state: State<AppState>,
+    name: String,
+    color: Option<String>,
+    parent: Option<i64>,
+) -> CmdResult<Shelf> {
     lock(&state)?
-        .create_shelf(&name, color.as_deref())
+        .create_shelf(&name, color.as_deref(), parent)
         .map_err(err)
+}
+
+#[tauri::command]
+fn shelf_place(
+    state: State<AppState>,
+    id: i64,
+    parent: Option<i64>,
+    before: Option<i64>,
+) -> CmdResult<Vec<Shelf>> {
+    lock(&state)?.place_shelf(id, parent, before).map_err(err)
+}
+
+#[tauri::command]
+fn books_set_series(state: State<AppState>, entries: Vec<SeriesAssign>) -> CmdResult<usize> {
+    lock(&state)?.set_series(&entries).map_err(err)
 }
 
 #[tauri::command]
@@ -603,6 +625,8 @@ pub fn run() {
             all_tags,
             shelves_list,
             shelf_create,
+            shelf_place,
+            books_set_series,
             shelf_rename,
             shelf_set_color,
             shelf_delete,

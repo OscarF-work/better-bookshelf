@@ -48,16 +48,32 @@ pub struct Book {
     pub shelves: Vec<i64>,
 }
 
-/// A user-made shelf (a collection: books can be on several).
+/// A user-made shelf (a collection: books can be on several). Shelves can
+/// sit inside other shelves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Shelf {
     pub id: i64,
     pub name: String,
     /// One of the UI's bookcloth colours, as a CSS colour.
     pub color: Option<String>,
+    /// Order among its sibling shelves.
     pub position: i64,
-    /// Books on the shelf that aren't hidden.
+    /// The shelf this one sits in, or None at the top level.
+    pub parent_id: Option<i64>,
+    /// 0 at the top level, 1 for a sub-shelf, ...
+    pub depth: i64,
+    /// Books on the shelf itself that aren't hidden.
     pub count: i64,
+    /// Books on it or any of its sub-shelves that aren't hidden, each once.
+    pub total: i64,
+}
+
+/// Put a book in a series (or take it out with `series: None`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SeriesAssign {
+    pub id: i64,
+    pub series: Option<String>,
+    pub index: Option<f64>,
 }
 
 /// Where the reader left off. `location` is opaque to the core

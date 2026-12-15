@@ -14,6 +14,7 @@
       <nav id="shelves">
         <button class="shelf active" data-shelf="all">All books</button>
         <button class="shelf" data-shelf="reading">Continue reading</button>
+        <button class="shelf" data-shelf="series" hidden><span>Series</span><span class="count"></span></button>
         <button class="shelf" data-shelf="finished" data-drop="finished" hidden><span>Finished</span><span class="count"></span></button>
         <button class="shelf" data-shelf="hidden" data-drop="hidden" hidden><span>Hidden</span><span class="count"></span></button>
       </nav>
@@ -45,6 +46,7 @@
           <option value="author">Author</option>
         </select>
         <button id="select-mode" class="icon-btn" aria-label="Select books" aria-pressed="false" title="Select books"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM7 10.2l2 2 4-4.4"/></svg></button>
+        <button id="group-series" class="icon-btn" aria-label="Group series" aria-pressed="true" title="Group books in a series into one stack"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 7.5h9v9h-9zM7 5h9v9M9.5 2.5H18v9"/></svg></button>
         <div class="seg" role="group" aria-label="Layout">
           <button id="layout-grid" class="active" aria-label="Covers"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h6v6H3zM11 3h6v6h-6zM3 11h6v6H3zM11 11h6v6h-6z"/></svg></button>
           <button id="layout-list" aria-label="List"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4h14M3 8h14M3 12h14M3 16h14"/></svg></button>
@@ -63,6 +65,7 @@
         </span>
       </div>
       <div id="library-scroll">
+        <nav id="crumbs" class="crumbs" aria-label="You are in" hidden></nav>
         <div class="shelf-head">
           <h1 id="shelf-title">All books</h1>
           <span id="shelf-count"></span>

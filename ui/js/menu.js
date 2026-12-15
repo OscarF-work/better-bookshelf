@@ -115,6 +115,7 @@ export function menu(items, opts = {}) {
       role: it.checked != null ? 'menuitemcheckbox' : 'menuitem',
       'aria-checked': it.checked != null ? String(!!it.checked) : null,
       disabled: it.disabled,
+      style: it.indent ? { paddingLeft: `${12 + it.indent * 16}px` } : null,
       onclick: () => { closeMenu(); it.run?.() },
     },
     h('span', { class: 'mi-icon', 'aria-hidden': 'true' }, it.icon ? icon(it.icon) : null),
@@ -156,6 +157,11 @@ const ICONS = {
   more: 'M5 10h.01M10 10h.01M15 10h.01',
   all: 'M3.5 3.5h5v5h-5zM11.5 3.5h5v5h-5zM3.5 11.5h5v5h-5zM11.5 11.5h5v5h-5z',
   close: 'M5 5l10 10M15 5 5 15',
+  series: 'M5.5 16V6.5h3V16M9.5 16V4.5h3V16M13.6 16.2l1.2-9 2.4.4-1.2 9M3 16.5h14',
+  stack: 'M4.5 7.5h9v9h-9zM7 5h9v9M9.5 2.5H18v9',
+  folder: 'M3 6.5V15a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1H10L8.5 5H4a1 1 0 0 0-1 1.5z',
+  up: 'M10 16V5M6 9l4-4 4 4',
+  down: 'M10 4v11M6 11l4 4 4-4',
 }
 
 export function icon(name) {

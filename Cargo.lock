@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "library-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "library-core",
  "semver",
@@ -2148,7 +2148,7 @@ dependencies = [
 
 [[package]]
 name = "library-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "encoding_rs",
  "lopdf",
