@@ -83,7 +83,9 @@ for your Patrons Circle email). Any OPDS catalog (OPDS 1 Atom or OPDS 2 JSON) ca
 Calibre content server, Kavita, Komga or a public library feed.
 
 Other catalogs can be added with *source extensions*: small JSON files that describe a
-catalog and its settings. See [docs/source-extensions.md](docs/source-extensions.md).
+catalog and its settings. An extension can also describe an ordinary website with a search
+page and no catalog feed (`"kind": "web"`): CSS selectors say where the title, author, cover
+and download links are. See [docs/source-extensions.md](docs/source-extensions.md).
 
 See [SECURITY.md](SECURITY.md) for how the app handles logins and untrusted content.
 

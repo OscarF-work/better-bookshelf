@@ -1,0 +1,23 @@
+{
+  "id": "gutenberg-web",
+  "name": "Project Gutenberg (website)",
+  "description": "Project Gutenberg's search page, as an example of a web source. The built-in Project Gutenberg source uses its OPDS feed instead.",
+  "version": "1",
+  "homepage": "https://www.gutenberg.org",
+  "kind": "web",
+  "search": "https://www.gutenberg.org/ebooks/search/?query={searchTerms}",
+  "results": {
+    "item": "li.booklink",
+    "title": ".title",
+    "authors": ".subtitle",
+    "cover": "img.cover-thumb",
+    "link": "a.link",
+    "next": "li.statusline a[accesskey='+']"
+  },
+  "book": {
+    "title": "td[itemprop='headline']",
+    "authors": "a[itemprop='creator']",
+    "cover": "img.cover-art",
+    "downloads": "a.featured-format-link, a.other-format-link"
+  }
+}

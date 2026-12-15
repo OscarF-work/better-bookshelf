@@ -302,6 +302,19 @@ pub fn get_feed(url: &str, auth: Option<&(String, String)>, policy: Policy) -> R
     read_limited(resp, MAX_FEED_BYTES)
 }
 
+/// Fetch an ordinary web page (for "web" sources), with the same limits as
+/// a catalog page.
+pub fn get_page(url: &str, auth: Option<&(String, String)>, policy: Policy) -> Result<Response> {
+    let resp = request(
+        url,
+        auth,
+        "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+        policy,
+        FEED_DEADLINE,
+    )?;
+    read_limited(resp, MAX_FEED_BYTES)
+}
+
 /// Fetch a small JSON document from a public address. Returns None for 404.
 pub fn get_json(url: &str) -> Result<Option<Vec<u8>>> {
     match request(

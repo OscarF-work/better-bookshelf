@@ -20,11 +20,16 @@
 //!
 //! `{searchTerms}` and `{settings.KEY}` are substituted (URL-encoded inside URLs).
 //! `search` is optional: without it the catalog's own OpenSearch link is used.
+//!
+//! `"kind": "web"` describes an ordinary website instead of an OPDS catalog:
+//! `results` and `book` say where books sit on its pages (see [`super::web`]).
+//! For web sources `catalog` is optional and `search` is usually given.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::web::{self, BookRules, ResultsRules};
 use crate::error::{Error, Result};
 
 pub type Settings = BTreeMap<String, String>;
@@ -71,6 +76,8 @@ pub enum Auth {
 pub enum SourceKind {
     #[default]
     Opds,
+    /// An ordinary website read with CSS selectors.
+    Web,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -85,7 +92,8 @@ pub struct SourceManifest {
     pub homepage: Option<String>,
     #[serde(default)]
     pub kind: SourceKind,
-    /// Root catalog feed URL template.
+    /// Root catalog feed URL template. Optional for web sources.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub catalog: String,
     /// Optional search URL template containing `{searchTerms}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +102,12 @@ pub struct SourceManifest {
     pub settings: Vec<SettingField>,
     #[serde(default)]
     pub auth: Auth,
+    /// Web sources: how to read a page of results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub results: Option<ResultsRules>,
+    /// Web sources: how to read a book's own page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub book: Option<BookRules>,
 }
 
 fn default_version() -> String {
@@ -127,7 +141,30 @@ impl SourceManifest {
         if self.name.trim().is_empty() || self.name.len() > 100 {
             return bad("name must be 1-100 characters");
         }
-        for t in std::iter::once(&self.catalog).chain(self.search.iter()) {
+        match self.kind {
+            SourceKind::Opds => {
+                if self.catalog.trim().is_empty() {
+                    return bad("catalog is required");
+                }
+                if self.results.is_some() || self.book.is_some() {
+                    return bad("results and book rules are only for \"kind\": \"web\" sources");
+                }
+            }
+            SourceKind::Web => {
+                if self.catalog.trim().is_empty() && self.search.is_none() {
+                    return bad("a web source needs a search address, a catalog address, or both");
+                }
+                let Some(results) = &self.results else {
+                    return bad("a web source needs results rules");
+                };
+                web::validate(results, self.book.as_ref())?;
+            }
+        }
+        let addresses = Some(&self.catalog)
+            .filter(|c| !c.is_empty())
+            .into_iter()
+            .chain(self.search.iter());
+        for t in addresses {
             let starts_ok = t.starts_with("https://")
                 || t.starts_with("http://")
                 || t.starts_with("{settings.");
@@ -175,6 +212,17 @@ impl SourceManifest {
         let u = fill(&self.catalog, values, None, true);
         check_url(&u)?;
         Ok(u)
+    }
+
+    /// The address the source's network rules are based on: the catalog,
+    /// or for a search-only web source, its search address.
+    pub fn root_url(&self, values: &Settings) -> Result<String> {
+        if self.catalog.is_empty() {
+            if let Some(u) = self.search_url(values, "") {
+                return u;
+            }
+        }
+        self.catalog_url(values)
     }
 
     pub fn search_url(&self, values: &Settings, query: &str) -> Option<Result<String>> {
@@ -311,6 +359,8 @@ pub fn builtin() -> Vec<SourceManifest> {
             search: Some("https://www.gutenberg.org/ebooks/search.opds/?query={searchTerms}".into()),
             settings: Vec::new(),
             auth: Auth::None,
+            results: None,
+            book: None,
         },
         SourceManifest {
             id: "standard-ebooks".into(),
@@ -329,6 +379,8 @@ pub fn builtin() -> Vec<SourceManifest> {
                 help: Some("Standard Ebooks gives catalog access to Patrons Circle members. Enter the email address you joined with.".into()),
             }],
             auth: Auth::Basic { username: "{settings.email}".into(), password: String::new() },
+            results: None,
+            book: None,
         },
     ]
 }
@@ -368,6 +420,8 @@ pub fn for_catalog(id: String, name: String, url: String, with_login: bool) -> S
         search: None,
         settings,
         auth,
+        results: None,
+        book: None,
     }
 }
 

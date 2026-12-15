@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::http;
-use super::manifest::{self, SettingKind, Settings, SourceManifest};
+use super::manifest::{self, SettingKind, Settings, SourceKind, SourceManifest};
 use super::opds::{self, Feed, SearchLink};
+use super::web;
 use crate::error::{Error, Result};
 
 /// What the UI needs to show a source and its settings form.
@@ -19,6 +20,10 @@ pub struct SourceInfo {
     pub version: String,
     pub homepage: Option<String>,
     pub builtin: bool,
+    pub kind: SourceKind,
+    /// False for a web source with only a search page: there is nothing to
+    /// show until the user searches.
+    pub browsable: bool,
     pub settings: Vec<manifest::SettingField>,
     /// Current values. Password values are never sent back; see `has_value`.
     pub values: BTreeMap<String, String>,
@@ -310,7 +315,7 @@ impl SourceRegistry {
                 missing.join(", ")
             )));
         }
-        let root = m.catalog_url(&vals)?;
+        let root = m.root_url(&vals)?;
         Ok((m, vals, root))
     }
 
@@ -338,12 +343,17 @@ impl SourceRegistry {
     /// Open the catalog root, or a page inside it.
     pub fn browse(&self, id: &str, url: Option<&str>) -> Result<Feed> {
         let (m, vals, root) = self.ready(id)?;
-        let target = url.unwrap_or(&root).to_string();
-        check_http(&target)?;
-        let auth = Self::auth_for(&m, &vals, &root, &target);
         let policy = Self::policy(&root);
-        let resp = http::get_feed(&target, auth.as_ref(), policy)?;
-        let mut feed = opds::parse(&resp.body, &resp.final_url, &resp.content_type)?;
+        let mut feed = match m.kind {
+            SourceKind::Opds => {
+                let target = url.unwrap_or(&root).to_string();
+                check_http(&target)?;
+                let auth = Self::auth_for(&m, &vals, &root, &target);
+                let resp = http::get_feed(&target, auth.as_ref(), policy)?;
+                opds::parse(&resp.body, &resp.final_url, &resp.content_type)?
+            }
+            SourceKind::Web => self.browse_web(&m, &vals, &root, url)?,
+        };
         if !policy.allow_private {
             // The UI loads thumbnails directly; keep them off the local network.
             for e in &mut feed.entries {
@@ -352,6 +362,54 @@ impl SourceRegistry {
                 }
             }
         }
+        Ok(feed)
+    }
+
+    /// A web source's page: its catalog page or search results (read with
+    /// `results`), or a book's page (marked with `#bookshelf-book`, read with
+    /// `book`).
+    fn browse_web(
+        &self,
+        m: &SourceManifest,
+        vals: &Settings,
+        root: &str,
+        url: Option<&str>,
+    ) -> Result<Feed> {
+        let Some(rules) = &m.results else {
+            return Err(Error::Invalid(
+                "this web source has no results rules".into(),
+            ));
+        };
+        let (target, is_book) = match url {
+            Some(u) => web::split_target(u),
+            None if m.catalog.is_empty() => {
+                // Search-only: nothing to fetch until the user searches.
+                return Ok(Feed {
+                    url: root.to_string(),
+                    title: m.name.clone(),
+                    ..Default::default()
+                });
+            }
+            None => (m.catalog_url(vals)?, false),
+        };
+        check_http(&target)?;
+        let auth = Self::auth_for(m, vals, root, &target);
+        let resp = http::get_page(&target, auth.as_ref(), Self::policy(root))?;
+        // Relative links are resolved against where the page ended up after
+        // redirects, but the feed keeps the address it was opened with.
+        let mut feed = match (&m.book, is_book) {
+            (Some(book), true) => {
+                web::parse_book(&resp.body, &resp.content_type, &resp.final_url, book)?
+            }
+            _ => web::parse_results(
+                &resp.body,
+                &resp.content_type,
+                &resp.final_url,
+                rules,
+                m.book.is_some(),
+            )?,
+        };
+        feed.url = url.unwrap_or(&target).to_string();
         Ok(feed)
     }
 
@@ -373,6 +431,11 @@ impl SourceRegistry {
         let (m, vals, root) = self.ready(id)?;
         let url = match m.search_url(&vals, query) {
             Some(u) => u?,
+            None if m.kind == SourceKind::Web => {
+                return Err(Error::Invalid(
+                    "this source has no search page. Browse it instead.".into(),
+                ))
+            }
             None => {
                 // A template from the server only gets the search terms,
                 // never the user's saved settings.
@@ -463,7 +526,11 @@ impl SourceRegistry {
 
 /// Would the new manifest send saved values somewhere new, or reveal a secret?
 fn trust_changed(old: &SourceManifest, new: &SourceManifest) -> bool {
-    if old.catalog != new.catalog || old.search != new.search || old.auth != new.auth {
+    if old.kind != new.kind
+        || old.catalog != new.catalog
+        || old.search != new.search
+        || old.auth != new.auth
+    {
         return true;
     }
     old.settings.iter().any(|o| {
@@ -502,6 +569,8 @@ fn info(m: &SourceManifest, builtin: bool, vals: &Settings) -> SourceInfo {
         version: m.version.clone(),
         homepage: m.homepage.clone(),
         builtin,
+        kind: m.kind,
+        browsable: m.kind == SourceKind::Opds || !m.catalog.is_empty(),
         settings: m.settings.clone(),
         values,
         has_value,
@@ -623,6 +692,109 @@ mod tests {
             seen
         });
         (addr, h)
+    }
+
+    #[test]
+    fn web_source_search_and_book_page() {
+        fn route(path: &str) -> (&'static str, String) {
+            if path.starts_with("/search") {
+                (
+                    "text/html; charset=utf-8",
+                    r#"<html><head><title>Search</title></head><body><ul>
+                      <li class="r"><a class="t" href="/books/1">Emma</a><span class="a">Jane Austen</span>
+                        <img src="/c/1.jpg"></li>
+                      <li class="r"><a class="t" href="/books/2">Persuasion</a></li>
+                    </ul><a class="more" href="/search?q=austen&amp;p=2">More</a></body></html>"#
+                        .into(),
+                )
+            } else {
+                (
+                    "text/html",
+                    r#"<html><head><title>Emma | Site</title></head><body><h1>Emma</h1>
+                      <a class="get" href="/files/1.epub">EPUB</a></body></html>"#
+                        .into(),
+                )
+            }
+        }
+        let (base, h) = serve(2, route);
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = SourceRegistry::open(tmp.path()).unwrap();
+        let ext = format!(
+            r#"{{"id":"site","name":"Site","kind":"web",
+              "search":"{base}/search?q={{searchTerms}}",
+              "results":{{"item":"li.r","title":".t","authors":".a","cover":"img","link":"a.t","next":"a.more"}},
+              "book":{{"title":"h1","downloads":"a.get"}},
+              "settings":[{{"key":"cookie","label":"Cookie","type":"password"}}],
+              "auth":{{"type":"header","name":"Cookie","value":"{{settings.cookie}}"}}}}"#
+        );
+        let info = reg.install(&ext).unwrap();
+        assert_eq!(info.kind, SourceKind::Web);
+        assert!(!info.browsable);
+        let mut v = BTreeMap::new();
+        v.insert("cookie".into(), Some("session=abc".into()));
+        reg.save_settings("site", v).unwrap();
+
+        // Search-only: opening it fetches nothing.
+        let home = reg.browse("site", None).unwrap();
+        assert!(home.entries.is_empty());
+        assert_eq!(home.title, "Site");
+
+        let found = reg.search("site", "austen").unwrap();
+        assert_eq!(found.entries.len(), 2);
+        assert_eq!(found.entries[0].authors, vec!["Jane Austen"]);
+        assert_eq!(found.entries[0].thumbnail, Some(format!("{base}/c/1.jpg")));
+        assert_eq!(found.next, Some(format!("{base}/search?q=austen&p=2")));
+        let nav = found.entries[0].navigation.clone().unwrap();
+        assert_eq!(nav, format!("{base}/books/1#bookshelf-book"));
+
+        let book = reg.browse("site", Some(&nav)).unwrap();
+        assert_eq!(book.url, nav, "history keeps the marked address");
+        assert_eq!(book.entries[0].title, "Emma");
+        let acq = &book.entries[0].acquisitions[0];
+        assert_eq!(acq.url, format!("{base}/files/1.epub"));
+        assert_eq!(acq.mime, "application/epub+zip");
+
+        let seen = h.join().unwrap();
+        assert!(seen[0].starts_with("GET /search?q=austen "), "{}", seen[0]);
+        assert!(
+            seen[1].starts_with("GET /books/1 "),
+            "fragment not sent: {}",
+            seen[1]
+        );
+        assert!(seen.iter().all(|r| r.contains("ookie: session=abc")));
+        assert!(seen[0].contains("text/html"));
+    }
+
+    #[test]
+    fn web_manifests_validate() {
+        let ok = r#"{"id":"w","name":"W","kind":"web","search":"https://a.example/s?q={searchTerms}",
+          "results":{"item":"li","downloads":"a"}}"#;
+        let m = SourceManifest::from_json(ok).unwrap();
+        assert_eq!(
+            m.root_url(&Settings::new()).unwrap(),
+            "https://a.example/s?q="
+        );
+        // Round-trips through the stored copy.
+        let again = SourceManifest::from_json(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(again, m);
+        for bad in [
+            // no results rules
+            r#"{"id":"w","name":"W","kind":"web","search":"https://a/s?q={searchTerms}"}"#,
+            // no address at all
+            r#"{"id":"w","name":"W","kind":"web","results":{"item":"li","downloads":"a"}}"#,
+            // nowhere to find downloads
+            r#"{"id":"w","name":"W","kind":"web","search":"https://a/s","results":{"item":"li","link":"a"}}"#,
+            // a misspelled rule
+            r#"{"id":"w","name":"W","kind":"web","search":"https://a/s","results":{"item":"li","download":"a"}}"#,
+            // rules on an OPDS source
+            r#"{"id":"w","name":"W","catalog":"https://a/opds","results":{"item":"li","downloads":"a"}}"#,
+            // OPDS needs a catalog
+            r#"{"id":"w","name":"W","search":"https://a/s"}"#,
+            // bad selector
+            r#"{"id":"w","name":"W","kind":"web","search":"https://a/s","results":{"item":"li[","downloads":"a"}}"#,
+        ] {
+            assert!(SourceManifest::from_json(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
