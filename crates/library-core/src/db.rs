@@ -83,6 +83,14 @@ ALTER TABLE books ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE books ADD COLUMN finished_at TEXT;
 "#;
 
+/// Shelves inside shelves (0.4.1). Deleting a shelf moves its sub-shelves up
+/// in code; SET NULL is only the backstop. Plus an index for series grouping.
+const MIGRATION_4: &str = r#"
+ALTER TABLE shelves ADD COLUMN parent_id INTEGER REFERENCES shelves(id) ON DELETE SET NULL;
+CREATE INDEX idx_shelves_parent ON shelves(parent_id);
+CREATE INDEX idx_books_series ON books(series COLLATE NOCASE);
+"#;
+
 /// Authors are stored as one text column, separated by this character.
 const SEP: char = '\u{1f}';
 
@@ -105,6 +113,12 @@ pub struct BookQuery {
     /// Only books on this user shelf.
     #[serde(default)]
     pub shelf: Option<i64>,
+    /// With `shelf`: also books on its sub-shelves, at any depth.
+    #[serde(default)]
+    pub shelf_deep: bool,
+    /// Only books in this series (matched ignoring case).
+    #[serde(default)]
+    pub series: Option<String>,
     /// Hidden books are left out unless asked for.
     #[serde(default)]
     pub visibility: Visibility,
@@ -236,7 +250,12 @@ impl Library {
             .query_row("PRAGMA user_version", [], |r| r.get(0))?;
         // Each step is one transaction, so a crash mid-migration cannot leave
         // half a schema.
-        for (target, sql) in [(1, MIGRATION_1), (2, MIGRATION_2), (3, MIGRATION_3)] {
+        for (target, sql) in [
+            (1, MIGRATION_1),
+            (2, MIGRATION_2),
+            (3, MIGRATION_3),
+            (4, MIGRATION_4),
+        ] {
             if version < target {
                 self.conn.execute_batch(&format!(
                     "BEGIN; {sql} PRAGMA user_version = {target}; COMMIT;"
@@ -380,11 +399,27 @@ impl Library {
             args.push(Box::new(f.as_str()));
         }
         if let Some(shelf) = q.shelf {
+            if q.shelf_deep {
+                sql.push_str(&format!(
+                    " AND EXISTS (WITH RECURSIVE sub(id) AS (SELECT ?{n} UNION \
+                     SELECT c.id FROM shelves c JOIN sub ON c.parent_id = sub.id) \
+                     SELECT 1 FROM shelf_books s JOIN sub ON sub.id = s.shelf_id WHERE s.book_id = b.id)",
+                    n = args.len() + 1
+                ));
+            } else {
+                sql.push_str(&format!(
+                    " AND EXISTS (SELECT 1 FROM shelf_books s WHERE s.book_id = b.id AND s.shelf_id = ?{})",
+                    args.len() + 1
+                ));
+            }
+            args.push(Box::new(shelf));
+        }
+        if let Some(series) = q.series.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             sql.push_str(&format!(
-                " AND EXISTS (SELECT 1 FROM shelf_books s WHERE s.book_id = b.id AND s.shelf_id = ?{})",
+                " AND lower(trim(b.series)) = lower(?{})",
                 args.len() + 1
             ));
-            args.push(Box::new(shelf));
+            args.push(Box::new(series.to_string()));
         }
         match q.visibility {
             Visibility::Visible => sql.push_str(" AND b.hidden = 0"),
@@ -809,9 +844,43 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, 4);
         assert!(lib.annotations(1).unwrap().is_empty());
         assert!(lib.shelves().unwrap().is_empty());
+    }
+
+    /// A 0.3.x library (version 3, shelves with books) opens with every
+    /// shelf at the top level, in its old order, books still on it.
+    #[test]
+    fn migrates_version_3_shelves() {
+        let tmp = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(tmp.path().join("library.db")).unwrap();
+            conn.execute_batch(&format!(
+                "{MIGRATION_1} {MIGRATION_2} {MIGRATION_3}
+                 INSERT INTO books (id, title, sort_title, format, path, file_hash, file_size, added_at, series)
+                    VALUES (1, 'A', 'a', 'epub', '/x/a.epub', 'h1', 1, '2026-01-01T00:00:00Z', 'Saga');
+                 INSERT INTO shelves (id, name, color, position, created_at) VALUES
+                    (1, 'School', '#c9a063', 1, 'x'), (2, 'Fun', NULL, 0, 'x');
+                 INSERT INTO shelf_books VALUES (1, 1, 'x');
+                 PRAGMA user_version = 3;"
+            ))
+            .unwrap();
+        }
+        let lib = Library::open(tmp.path()).unwrap();
+        let shelves = lib.shelves().unwrap();
+        assert_eq!(
+            shelves
+                .iter()
+                .map(|s| (s.name.as_str(), s.parent_id, s.depth, s.total))
+                .collect::<Vec<_>>(),
+            [("Fun", None, 0, 0), ("School", None, 0, 1)]
+        );
+        let q = BookQuery {
+            series: Some("saga".into()),
+            ..Default::default()
+        };
+        assert_eq!(lib.list_books(&q).unwrap().len(), 1);
     }
 
     #[test]

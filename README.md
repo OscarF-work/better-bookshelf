@@ -28,6 +28,8 @@ It's like Calibre, with a cleaner UI. Built with a Rust core and a Tauri 2 shell
 ## Organizing
 
 - Shelves: make your own (School, Summer reads…) with a colour. A book can sit on as many shelves as you like; deleting a shelf never deletes books.
+- Shelves inside shelves: choose New shelf inside from a shelf's menu, or drag a shelf onto the middle of another in the sidebar (the edges reorder). Fold a shelf's sub-shelves away with its arrow. A shelf shows its sub-shelves as small bookcases above its own books, and searching a shelf searches its sub-shelves too. Deleting a shelf moves its sub-shelves up a level.
+- Series: books whose details name the same series stack into one pile, with the next book to read in front. Open a stack to see the series in reading order, with Continue for the next book. Turn stacking off with the stack button in the toolbar. Select books and choose Put in a series to make or join a series and number them; drag books within an open series (or use Earlier and Later) to change the order. Series in the sidebar lists them all.
 - Select several books with Ctrl/⌘-click, Shift-click, dragging a box across covers, the Select button, or a long-press on a phone. Then add them to a shelf, move them between shelves, hide them, mark them finished, tag or delete them.
 - Drag books onto a shelf in the sidebar (hold Shift to move them from the shelf you're in). Drag shelves to reorder them.
 - Right-click a book, a shelf or an empty spot for its options; on a phone use the ⋯ button or a long-press.

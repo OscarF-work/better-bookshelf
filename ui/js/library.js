@@ -14,12 +14,17 @@ const SHELF_COLORS = [
 ]
 
 const state = {
-  shelf: 'all', // 'all' | 'reading' | 'finished' | 'hidden' | 'shelf:3' | 'format:epub' | 'tag:x'
+  shelf: 'all', // 'all' | 'reading' | 'series' | 'finished' | 'hidden' | 'shelf:3' | 'format:epub' | 'tag:x'
+  series: null, // key of the series opened inside the current view, or null
+  groupSeries: prefs.get('groupSeries', true),
+  collapsed: new Set(prefs.get('collapsedShelves', [])), // shelf ids whose sub-shelves are folded away
   search: '',
   sort: prefs.get('sort', 'recently_added'),
   layout: prefs.get('layout', 'grid'),
   books: [],
-  shelves: [],
+  all: [], // every book, hidden too: for series and sub-shelf covers
+  shelves: [], // depth-first: each shelf followed by its sub-shelves
+  items: [], // what the grid shows: { book } | { series, books } | { shelf }
   counts: { finished: 0, hidden: 0 },
   selected: null, // the book in the details panel
   extensions: [],
@@ -37,6 +42,39 @@ const byId = id => state.books.find(b => b.id === id)
 const shelfById = id => state.shelves.find(s => s.id === id)
 const currentShelfId = () => state.shelf.startsWith('shelf:') ? Number(state.shelf.slice(6)) : null
 const plural = (n, word = 'book') => `${n} ${word}${n === 1 ? '' : 's'}`
+
+/* Series: books whose metadata names the same series (ignoring case and
+   extra spaces) group into one stack, in reading order. */
+const seriesKey = name => (name ?? '').trim().replace(/\s+/g, ' ').toLowerCase()
+const byIndex = (a, b) => (a.series_index ?? Infinity) - (b.series_index ?? Infinity) || a.title.localeCompare(b.title)
+const seriesNum = i => i == null ? '' : String(Math.round(i * 100) / 100)
+/** The name as most of its books spell it. */
+function seriesName(books) {
+  const n = new Map()
+  for (const b of books) if (b.series) n.set(b.series.trim(), (n.get(b.series.trim()) ?? 0) + 1)
+  return [...n].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+}
+const seriesBooks = (key, from = state.books) => from.filter(b => seriesKey(b.series) === key).sort(byIndex)
+/** The book to read next: one you're partway through, else the first unfinished. */
+const nextInSeries = books => books.find(b => !b.finished_at && (b.progress?.fraction ?? 0) > 0)
+  ?? books.find(b => !b.finished_at) ?? null
+
+/* Sub-shelves */
+const childrenOf = id => state.shelves.filter(s => (s.parent_id ?? null) === id)
+function descendantsOf(id) {
+  const out = []
+  const walk = p => childrenOf(p).forEach(s => { out.push(s); walk(s.id) })
+  walk(id)
+  return out
+}
+function shelfPath(id) {
+  const out = []
+  for (let s = shelfById(id); s && out.length < 64; s = s.parent_id != null ? shelfById(s.parent_id) : null) out.unshift(s)
+  return out
+}
+const pathLabel = id => shelfPath(id).map(s => s.name).join(' › ')
+/** Book ids in the order the grid shows them (stacks expanded). */
+const displayIds = () => state.items.flatMap(i => i.book ? [i.book.id] : i.books ? i.books.map(b => b.id) : [])
 const editing = e => e.target.closest?.('input, textarea, select, [contenteditable]')
 
 export async function initLibrary({ openBook }) {
@@ -59,6 +97,8 @@ export async function initLibrary({ openBook }) {
   $('#layout-grid').onclick = () => setLayout('grid')
   $('#layout-list').onclick = () => setLayout('list')
   $('#select-mode').onclick = () => (state.selecting ? clearSelection() : startSelecting())
+  $('#group-series').onclick = () => setGroupSeries(!state.groupSeries)
+  syncGroupButton()
   $('#import-files').onclick = importFiles
   $('#empty-import').onclick = importFiles
   // The folder picker is not supported on Android/iOS.
@@ -146,13 +186,35 @@ function setLayout(layout) {
   $('#layout-list').classList.toggle('active', layout === 'list')
 }
 
-function selectShelf(shelf, { keepPick = false } = {}) {
+function syncGroupButton() {
+  const b = $('#group-series')
+  b.classList.toggle('active', state.groupSeries)
+  b.setAttribute('aria-pressed', String(state.groupSeries))
+  b.title = state.groupSeries ? 'Series are grouped into stacks. Click to show every book.' : 'Group books in a series into one stack'
+}
+
+function setGroupSeries(on) {
+  state.groupSeries = on
+  prefs.set('groupSeries', on)
+  syncGroupButton()
+  renderBooks()
+  syncSelection()
+  toast(on ? 'Books in a series are stacked together. Open a stack to see them in order.' : 'Showing every book on its own', 3000)
+}
+
+function selectShelf(shelf, { keepPick = false, series = null } = {}) {
   document.dispatchEvent(new CustomEvent('shelf-selected'))
   if (!keepPick) {
     state.pickFor = null
     clearSelection({ quiet: true })
   }
   state.shelf = shelf
+  state.series = series
+  // Unfold the sidebar down to a sub-shelf you open.
+  if (shelf.startsWith('shelf:')) {
+    for (const s of shelfPath(Number(shelf.slice(6))).slice(0, -1)) state.collapsed.delete(s.id)
+    saveCollapsed()
+  }
   $('#sidebar').classList.remove('open')
   $('#library-scroll').scrollTop = 0
   refresh()
@@ -163,7 +225,11 @@ function currentQuery() {
   if (state.shelf === 'reading') q.sort = 'recently_opened'
   if (state.shelf === 'finished') q.finished = true
   if (state.shelf === 'hidden') q.visibility = 'hidden'
-  if (state.shelf.startsWith('shelf:')) q.shelf = currentShelfId()
+  if (state.shelf.startsWith('shelf:')) {
+    q.shelf = currentShelfId()
+    // Searching a shelf looks inside its sub-shelves too.
+    q.shelf_deep = !!state.search
+  }
   if (state.shelf.startsWith('format:')) q.format = state.shelf.slice(7)
   if (state.shelf.startsWith('tag:')) q.tag = state.shelf.slice(4)
   return q
@@ -200,12 +266,16 @@ async function load() {
     let list = books
     if (state.shelf === 'reading') list = list.filter(b => b.last_opened_at && !b.finished_at && (b.progress?.fraction ?? 0) < 0.99)
     state.books = list
+    state.all = all
     state.shelves = shelves
     // A shelf deleted elsewhere: fall back to all books.
     if (currentShelfId() != null && !shelfById(currentShelfId())) {
       state.shelf = 'all'
+      state.series = null
       return load()
     }
+    // The series you had open has gone from this view (renamed, emptied).
+    if (state.series != null && !list.some(b => seriesKey(b.series) === state.series)) state.series = null
     // Selection only ever holds books you can see.
     const visible = new Set(list.map(b => b.id))
     for (const id of state.sel) if (!visible.has(id)) state.sel.delete(id)
@@ -229,6 +299,10 @@ async function renderSidebar(all) {
   const fin = $('#shelves [data-shelf="finished"]')
   fin.hidden = !state.counts.finished && state.shelf !== 'finished'
   fin.querySelector('.count').textContent = state.counts.finished || ''
+  const nSeries = new Set(shown.map(b => seriesKey(b.series)).filter(Boolean)).size
+  const ser = $('#shelves [data-shelf="series"]')
+  ser.hidden = !nSeries && state.shelf !== 'series'
+  ser.querySelector('.count').textContent = nSeries || ''
   const hid = $('#shelves [data-shelf="hidden"]')
   hid.hidden = !state.counts.hidden && state.shelf !== 'hidden'
   hid.querySelector('.count').textContent = state.counts.hidden || ''
@@ -254,25 +328,70 @@ function shelfButton(shelf, label, count) {
 
 const spine = color => h('span', { class: `spine${color ? '' : ' plain'}`, style: color ? { '--c': color } : null, 'aria-hidden': 'true' })
 
+function saveCollapsed() {
+  prefs.set('collapsedShelves', [...state.collapsed].filter(id => shelfById(id) || !state.shelves.length))
+}
+
+/** Is this shelf tucked inside a folded-away parent? */
+function folded(s) {
+  for (let p = s.parent_id != null ? shelfById(s.parent_id) : null; p; p = p.parent_id != null ? shelfById(p.parent_id) : null) {
+    if (state.collapsed.has(p.id)) return true
+  }
+  return false
+}
+
+function chevron() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 20 20')
+  svg.setAttribute('aria-hidden', 'true')
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  p.setAttribute('d', 'm7.5 5.5 5 4.5-5 4.5')
+  svg.append(p)
+  return svg
+}
+
 function renderUserShelves() {
   const nav = $('#user-shelves')
   if (nav.querySelector('.shelf-input')) return // don't yank a field from under the user
-  nav.replaceChildren(...state.shelves.map(s => h('button', {
-    class: `shelf user-shelf${state.shelf === `shelf:${s.id}` ? ' active' : ''}`,
-    'data-shelf': `shelf:${s.id}`,
-    'data-drop': `shelf:${s.id}`,
-    'data-id': s.id,
-    title: s.name,
-  },
-  h('span', { class: 'shelf-name' }, spine(s.color), h('span', { class: 'label' }, s.name)),
-  h('span', { class: 'count' }, s.count || ''),
-  h('span', { class: 'shelf-more', role: 'button', 'aria-label': `${s.name} options`, title: 'Options' }, icon('more')))))
+  const nested = state.shelves.some(s => s.parent_id != null)
+  nav.classList.toggle('nested', nested)
+  nav.replaceChildren(...state.shelves.filter(s => !folded(s)).map(s => {
+    const kids = childrenOf(s.id).length
+    const open = !state.collapsed.has(s.id)
+    return h('button', {
+      class: `shelf user-shelf${state.shelf === `shelf:${s.id}` ? ' active' : ''}${kids ? ' has-kids' : ''}`,
+      'data-shelf': `shelf:${s.id}`,
+      'data-drop': `shelf:${s.id}`,
+      'data-id': s.id,
+      'aria-expanded': kids ? String(open) : null,
+      style: { '--depth': s.depth ?? 0 },
+      title: pathLabel(s.id),
+    },
+    h('span', { class: 'shelf-name' },
+      nested ? h('span', {
+        class: `twisty${kids ? '' : ' none'}`,
+        role: kids ? 'button' : null,
+        'aria-label': kids ? `${open ? 'Fold away' : 'Show'} the shelves in ${s.name}` : null,
+        title: kids ? (open ? 'Fold away sub-shelves' : `Show ${plural(kids, 'sub-shelf').replace('shelfs', 'shelves')}`) : null,
+      }, kids ? chevron() : null) : null,
+      spine(s.color), h('span', { class: 'label' }, s.name)),
+    h('span', { class: 'count', title: s.total !== s.count ? `${plural(s.total)} here and in its sub-shelves` : null }, s.total || ''),
+    h('span', { class: 'shelf-more', role: 'button', 'aria-label': `${s.name} options`, title: 'Options' }, icon('more')))
+  }))
   if (!state.shelves.length) {
     nav.append(h('button', { class: 'shelf ghost-shelf', 'data-drop': 'new', onclick: () => newShelfInline() },
       h('span', { class: 'shelf-name' }, spine(null), h('span', {}, 'Make a shelf'))))
   }
   nav.append(h('div', { class: 'shelf drop-new', 'data-drop': 'new', 'aria-hidden': 'true' },
     h('span', { class: 'shelf-name' }, icon('plus'), h('span', {}, 'New shelf with these'))))
+}
+
+function toggleFold(id, open = state.collapsed.has(id)) {
+  if (open) state.collapsed.delete(id)
+  else state.collapsed.add(id)
+  saveCollapsed()
+  renderUserShelves()
+  $(`#user-shelves .user-shelf[data-id="${id}"]`)?.focus({ preventScroll: true })
 }
 
 function wireUserShelves() {
@@ -286,11 +405,23 @@ function wireUserShelves() {
       shelfMenu(Number(row.dataset.id), { at: e.target.closest('.shelf-more') })
       return
     }
+    if (e.target.closest('.twisty:not(.none)')) {
+      e.stopPropagation()
+      toggleFold(Number(row.dataset.id))
+      return
+    }
     selectShelf(row.dataset.shelf)
+  })
+  // Left and right fold and unfold a shelf's sub-shelves, as in a file tree.
+  nav.addEventListener('keydown', e => {
+    const row = e.target.closest('.user-shelf.has-kids')
+    if (!row || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return
+    e.preventDefault()
+    toggleFold(Number(row.dataset.id), e.key === 'ArrowRight')
   })
   nav.addEventListener('dblclick', e => {
     const row = e.target.closest('.user-shelf')
-    if (row && !e.target.closest('.shelf-more')) renameShelfInline(Number(row.dataset.id))
+    if (row && !e.target.closest('.shelf-more, .twisty')) renameShelfInline(Number(row.dataset.id))
   })
   nav.addEventListener('contextmenu', e => {
     const row = e.target.closest('.user-shelf')
@@ -308,15 +439,78 @@ function wireUserShelves() {
 function shelfMenu(id, { at } = {}) {
   const s = shelfById(id)
   if (!s) return
+  const kids = childrenOf(id).length
   menu([
     { label: 'Open', icon: 'open', run: () => selectShelf(`shelf:${id}`) },
     { label: 'Add books…', icon: 'plus', run: () => pickBooksFor(id) },
+    { label: 'New shelf inside…', icon: 'folder', run: () => newShelfInline({ parent: id }) },
+    '-',
     { label: 'Rename', icon: 'rename', run: () => renameShelfInline(id) },
+    { label: 'Move to…', icon: 'move', run: () => moveShelfMenu(id, { at }) },
+    kids && !state.collapsed.has(id) ? { label: 'Fold away its shelves', icon: 'up', run: () => toggleFold(id, false) } : null,
+    kids && state.collapsed.has(id) ? { label: 'Show its shelves', icon: 'down', run: () => toggleFold(id, true) } : null,
     '-',
     { swatches: [['No colour', null], ...SHELF_COLORS], current: s.color ?? null, label: 'Shelf colour', run: c => setShelfColor(id, c) },
     '-',
     { label: 'Delete shelf…', icon: 'trash', danger: true, run: () => deleteShelf(id) },
-  ], { at, title: s.name })
+  ], { at, title: pathLabel(id) })
+}
+
+/** Pick where a shelf goes: the top level or inside another shelf. */
+function moveShelfMenu(id, { at } = {}) {
+  const s = shelfById(id)
+  if (!s) return
+  const inside = new Set([id, ...descendantsOf(id).map(x => x.id)])
+  const places = state.shelves.filter(x => !inside.has(x.id))
+  menu([
+    { label: 'Top level', icon: 'shelf', disabled: s.parent_id == null, hint: s.parent_id == null ? 'Here now' : '', run: () => placeShelf(id, null, null) },
+    places.length ? '-' : null,
+    ...places.map(x => ({
+      label: x.name,
+      indent: x.depth,
+      icon: x.depth ? null : 'folder',
+      disabled: x.id === s.parent_id,
+      hint: x.id === s.parent_id ? 'Here now' : '',
+      run: () => placeShelf(id, x.id, null),
+    })),
+  ], { at, title: `Move “${s.name}” to…` })
+}
+
+/**
+ * Put a shelf (and its sub-shelves) inside `parent` before `before`, with
+ * Undo when it changed parent.
+ */
+async function placeShelf(id, parent, before) {
+  const s = shelfById(id)
+  if (!s) return
+  const oldParent = s.parent_id ?? null
+  const sibs = childrenOf(oldParent)
+  const oldBefore = sibs[sibs.findIndex(x => x.id === id) + 1]?.id ?? null
+  try {
+    state.shelves = await api.shelfPlace(id, parent, before)
+  } catch (e) {
+    toast(String(e))
+    return
+  }
+  if (parent != null) {
+    state.collapsed.delete(parent)
+    saveCollapsed()
+  }
+  renderUserShelves()
+  refresh()
+  if (oldParent !== parent) {
+    toast(parent == null ? `Moved “${s.name}” to the top level` : `Moved “${s.name}” into ${shelfById(parent)?.name ?? 'the shelf'}`, 4000, {
+      label: 'Undo',
+      run: async () => {
+        try {
+          state.shelves = await api.shelfPlace(id, oldParent, oldBefore)
+        } catch (e) {
+          toast(String(e))
+        }
+        refresh()
+      },
+    })
+  }
 }
 
 function nextColor() {
@@ -325,17 +519,28 @@ function nextColor() {
 }
 
 /** Type a name straight into the sidebar. Resolves to the new shelf or null. */
-function newShelfInline({ bookIds = [] } = {}) {
+function newShelfInline({ bookIds = [], parent = null } = {}) {
   const nav = $('#user-shelves')
   if (matchMedia('(max-width: 760px)').matches && !$('#sidebar').classList.contains('open')) {
-    return newShelfDialog({ bookIds })
+    return newShelfDialog({ bookIds, parent })
+  }
+  if (parent != null && state.collapsed.has(parent)) {
+    state.collapsed.delete(parent)
+    saveCollapsed()
+    renderUserShelves()
   }
   return new Promise(resolve => {
-    const color = nextColor()
+    const color = parent != null ? (shelfById(parent)?.color ?? nextColor()) : nextColor()
     nav.querySelector('.ghost-shelf')?.remove()
-    const input = h('input', { class: 'shelf-input', type: 'text', placeholder: 'Shelf name', maxlength: 80, 'aria-label': 'New shelf name' })
-    const row = h('div', { class: 'shelf editing' }, h('span', { class: 'shelf-name' }, spine(color), input))
-    nav.querySelector('.drop-new').before(row)
+    const inParent = parent != null ? shelfById(parent) : null
+    const input = h('input', { class: 'shelf-input', type: 'text', placeholder: inParent ? `Shelf in ${inParent.name}` : 'Shelf name', maxlength: 80, 'aria-label': inParent ? `New shelf in ${inParent.name}` : 'New shelf name' })
+    const row = h('div', { class: 'shelf editing', style: { '--depth': inParent ? inParent.depth + 1 : 0 } }, h('span', { class: 'shelf-name' }, spine(color), input))
+    // Under its parent's last sub-shelf, or at the end of the list.
+    const last = inParent ? [inParent, ...descendantsOf(parent)].at(-1) : null
+    const after = last ? nav.querySelector(`.user-shelf[data-id="${last.id}"]`) : null
+    if (after) after.after(row)
+    else nav.querySelector('.drop-new').before(row)
+    row.scrollIntoView({ block: 'nearest' })
     input.focus()
     let done = false
     const finish = async commit => {
@@ -343,12 +548,14 @@ function newShelfInline({ bookIds = [] } = {}) {
       const name = input.value.trim()
       if (commit && name) {
         try {
-          const shelf = await api.shelfCreate(name, color)
+          const shelf = await api.shelfCreate(name, color, parent)
           done = true
           row.remove()
           if (bookIds.length) await api.shelfAdd(shelf.id, bookIds)
           await refresh()
-          toast(bookIds.length ? `Made “${shelf.name}” with ${plural(bookIds.length)}` : `Made “${shelf.name}”. Drag books onto it, or select books and choose Add to shelf.`, bookIds.length ? 3500 : 5000)
+          toast(bookIds.length ? `Made “${shelf.name}” with ${plural(bookIds.length)}`
+            : inParent ? `Made “${shelf.name}” in ${inParent.name}`
+              : `Made “${shelf.name}”. Drag books onto it, or select books and choose Add to shelf.`, bookIds.length || inParent ? 3500 : 5000)
           resolve(shelf)
         } catch (e) {
           toast(String(e))
@@ -369,18 +576,19 @@ function newShelfInline({ bookIds = [] } = {}) {
   })
 }
 
-async function newShelfDialog({ bookIds = [] } = {}) {
-  const taken = new Set(state.shelves.map(s => s.name.toLowerCase()))
+async function newShelfDialog({ bookIds = [], parent = null } = {}) {
+  const taken = new Set(childrenOf(parent).map(s => s.name.toLowerCase()))
+  const inParent = parent != null ? shelfById(parent) : null
   const name = await promptText({
-    title: 'New shelf',
+    title: inParent ? `New shelf in ${inParent.name}` : 'New shelf',
     label: bookIds.length ? `Name a shelf for ${plural(bookIds.length)}` : 'Name',
     placeholder: 'School, Summer reads, Favourites…',
     ok: 'Make shelf',
-    validate: v => taken.has(v.toLowerCase()) ? 'There is already a shelf with that name.' : null,
+    validate: v => taken.has(v.toLowerCase()) ? `There is already a shelf with that name${inParent ? ` in ${inParent.name}` : ''}.` : null,
   })
   if (!name) return null
   try {
-    const shelf = await api.shelfCreate(name, nextColor())
+    const shelf = await api.shelfCreate(name, inParent?.color ?? nextColor(), parent)
     if (bookIds.length) await api.shelfAdd(shelf.id, bookIds)
     await refresh()
     toast(bookIds.length ? `Made “${shelf.name}” with ${plural(bookIds.length)}` : `Made “${shelf.name}”`)
@@ -450,13 +658,17 @@ async function setShelfColor(id, color) {
 async function deleteShelf(id) {
   const s = shelfById(id)
   if (!s) return
-  const msg = s.count
-    ? `Delete the shelf “${s.name}”? Its ${plural(s.count)} stay in your library.`
-    : `Delete the empty shelf “${s.name}”?`
+  const kids = childrenOf(id)
+  const up = s.parent_id != null ? `up into ${shelfById(s.parent_id)?.name ?? 'its parent'}` : 'up to the top level'
+  const names = kids.length <= 3 ? kids.map(k => `“${k.name}”`).join(', ') : `${kids.length} shelves`
+  const msg = [
+    s.count ? `Delete the shelf “${s.name}”? Its ${plural(s.count)} stay in your library.` : kids.length ? `Delete the shelf “${s.name}”?` : `Delete the empty shelf “${s.name}”?`,
+    kids.length ? `The ${kids.length === 1 ? 'shelf' : 'shelves'} inside it (${names}) move ${up}, with their books.` : '',
+  ].filter(Boolean).join('\n\n')
   if (!(await api.confirm(msg, 'Delete shelf'))) return
   try {
     await api.shelfDelete(id)
-    if (state.shelf === `shelf:${id}`) state.shelf = 'all'
+    if (state.shelf === `shelf:${id}`) state.shelf = s.parent_id != null ? `shelf:${s.parent_id}` : 'all'
     toast(`Deleted “${s.name}”`)
     refresh()
   } catch (e) {
@@ -464,59 +676,97 @@ async function deleteShelf(id) {
   }
 }
 
-/** Drag shelves up and down the sidebar to reorder them (mouse). */
+/**
+ * Drag shelves in the sidebar (mouse): drop on the top or bottom edge of a
+ * shelf to put it before or after, or on the middle to put it inside. A
+ * folded shelf you hover over unfolds.
+ */
 function wireShelfReorder(nav) {
   nav.addEventListener('pointerdown', e => {
     const row = e.target.closest('.user-shelf')
-    if (!row || e.button !== 0 || e.pointerType !== 'mouse' || e.target.closest('.shelf-more')) return
+    if (!row || e.button !== 0 || e.pointerType !== 'mouse' || e.target.closest('.shelf-more, .twisty')) return
+    const id = Number(row.dataset.id)
     const sx = e.clientX, sy = e.clientY
-    let dragging = false, target = null, after = false
+    let dragging = false, target = null, zone = null, unfoldTimer = null
+    const own = new Set([id, ...descendantsOf(id).map(x => x.id)])
     const rows = () => $$('#user-shelves .user-shelf')
+    const clear = () => rows().forEach(r => r.classList.remove('insert-before', 'insert-after', 'nest-into', 'lifting'))
+    const tip = h('div', { class: 'reorder-tip', hidden: true })
     const move = ev => {
       if (!dragging) {
         if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return
         dragging = true
-        row.classList.add('lifting')
         document.body.classList.add('reordering')
+        document.body.append(tip)
       }
-      rows().forEach(r => r.classList.remove('insert-before', 'insert-after'))
+      clear()
+      for (const r of rows()) if (own.has(Number(r.dataset.id))) r.classList.add('lifting')
       target = null
-      for (const r of rows()) {
+      zone = null
+      const list = rows().filter(r => !own.has(Number(r.dataset.id)))
+      for (const r of list) {
         const b = r.getBoundingClientRect()
         if (ev.clientY >= b.top && ev.clientY < b.bottom) {
           target = r
-          after = ev.clientY > b.top + b.height / 2
+          const f = (ev.clientY - b.top) / b.height
+          zone = f < 0.28 ? 'before' : f > 0.72 ? 'after' : 'into'
         }
       }
-      if (!target) {
-        const list = rows()
+      if (!target && list.length) {
         const first = list[0].getBoundingClientRect(), last = list.at(-1).getBoundingClientRect()
-        if (ev.clientY < first.top) { target = list[0]; after = false }
-        if (ev.clientY >= last.bottom) { target = list.at(-1); after = true }
+        if (ev.clientY < first.top) { target = list[0]; zone = 'before' }
+        if (ev.clientY >= last.bottom && ev.clientY < last.bottom + 60) { target = list.at(-1); zone = 'after' }
       }
-      if (target && target !== row) target.classList.add(after ? 'insert-after' : 'insert-before')
+      const t = target && shelfById(Number(target.dataset.id))
+      // "After" a shelf whose sub-shelves are showing means first inside it.
+      if (t && zone === 'after' && childrenOf(t.id).some(x => x.id !== id) && !state.collapsed.has(t.id)) zone = 'first'
+      if (target) target.classList.add(zone === 'into' ? 'nest-into' : zone === 'before' ? 'insert-before' : 'insert-after')
+      const me = shelfById(id)
+      tip.hidden = !t
+      if (t) {
+        tip.textContent = zone === 'into' || zone === 'first' ? `Put inside ${t.name}` : (t.parent_id ?? null) !== (me?.parent_id ?? null)
+          ? `Move to ${t.parent_id != null ? shelfById(t.parent_id)?.name : 'the top level'}` : 'Move here'
+        tip.style.transform = `translate(${ev.clientX + 14}px, ${ev.clientY + 12}px)`
+      }
+      clearTimeout(unfoldTimer)
+      if (t && zone === 'into' && state.collapsed.has(t.id)) {
+        unfoldTimer = setTimeout(() => {
+          state.collapsed.delete(t.id)
+          saveCollapsed()
+          renderUserShelves()
+        }, 650)
+      }
     }
     const up = async () => {
       removeEventListener('pointermove', move)
       removeEventListener('pointerup', up)
+      removeEventListener('keydown', key, true)
+      clearTimeout(unfoldTimer)
+      tip.remove()
       if (!dragging) return
       swallowNextClick()
-      row.classList.remove('lifting')
       document.body.classList.remove('reordering')
-      rows().forEach(r => r.classList.remove('insert-before', 'insert-after'))
-      if (!target || target === row) return
-      const ids = rows().map(r => Number(r.dataset.id)).filter(id => id !== Number(row.dataset.id))
-      const at = ids.indexOf(Number(target.dataset.id)) + (after ? 1 : 0)
-      ids.splice(at, 0, Number(row.dataset.id))
-      try {
-        state.shelves = await api.shelvesReorder(ids)
-        renderUserShelves()
-      } catch (err) {
-        toast(String(err))
-      }
+      clear()
+      const t = target && shelfById(Number(target.dataset.id))
+      if (!t || !zone) return
+      // On the middle: last inside it. Just under an open shelf: first inside it.
+      if (zone === 'into') return placeShelf(id, t.id, null)
+      if (zone === 'first') return placeShelf(id, t.id, childrenOf(t.id).find(x => x.id !== id)?.id ?? null)
+      const parent = t.parent_id ?? null
+      if (zone === 'before') return placeShelf(id, parent, t.id)
+      const sibs = childrenOf(parent).filter(x => x.id !== id)
+      return placeShelf(id, parent, sibs[sibs.findIndex(x => x.id === t.id) + 1]?.id ?? null)
+    }
+    const key = ev => {
+      if (ev.key !== 'Escape' || !dragging) return
+      ev.preventDefault()
+      ev.stopPropagation()
+      target = null
+      up()
     }
     addEventListener('pointermove', move)
     addEventListener('pointerup', up)
+    addEventListener('keydown', key, true)
   })
 }
 
@@ -544,6 +794,7 @@ function placeholder(book) {
 
 function shelfName() {
   if (state.shelf === 'reading') return 'Continue reading'
+  if (state.shelf === 'series') return 'Series'
   if (state.shelf === 'finished') return 'Finished'
   if (state.shelf === 'hidden') return 'Hidden'
   if (state.shelf.startsWith('shelf:')) return shelfById(currentShelfId())?.name ?? 'Shelf'
@@ -554,7 +805,7 @@ function shelfName() {
 
 function renderContinue() {
   const sec = $('#continue')
-  const reading = state.shelf === 'all' && !state.search && !state.pickFor
+  const reading = state.shelf === 'all' && !state.search && !state.pickFor && state.series == null
     ? state.books
       .filter(b => b.last_opened_at && !b.finished_at && (b.progress?.fraction ?? 0) > 0 && b.progress.fraction < 0.995)
       .sort((a, b) => b.last_opened_at.localeCompare(a.last_opened_at))
@@ -574,33 +825,123 @@ function renderContinue() {
     h('div', { class: 'pct-label' }, `${pct(book.progress.fraction)} read`)))))
 }
 
+/** What the grid shows: sub-shelves first, then books, with series stacked. */
+function viewItems() {
+  const books = state.books
+  if (state.series != null) return seriesBooks(state.series).map(book => ({ book }))
+  const items = []
+  const sid = currentShelfId()
+  if (sid != null && !state.search && state.pickFor == null) items.push(...childrenOf(sid).map(shelf => ({ shelf })))
+  const seriesView = state.shelf === 'series'
+  const group = seriesView || (state.groupSeries && !state.search && state.pickFor == null && !['hidden', 'reading'].includes(state.shelf))
+  if (!group) return [...items, ...books.map(book => ({ book }))]
+  const groups = new Map()
+  for (const b of books) {
+    const k = seriesKey(b.series)
+    if (k) groups.set(k, [...(groups.get(k) ?? []), b])
+  }
+  const stacks = []
+  const placed = new Set()
+  for (const b of books) {
+    const k = seriesKey(b.series)
+    // One book of a series stays a book, except on the Series shelf.
+    if (k && (groups.get(k).length > 1 || seriesView)) {
+      if (!placed.has(k)) {
+        placed.add(k)
+        stacks.push({ series: k, books: groups.get(k).sort(byIndex) })
+      }
+    } else if (!seriesView) {
+      stacks.push({ book: b })
+    }
+  }
+  if (seriesView) stacks.sort((a, b) => seriesName(a.books).localeCompare(seriesName(b.books)))
+  return [...items, ...stacks]
+}
+
+function crumb(label, run) {
+  return h('button', { class: 'crumb', onclick: run }, label)
+}
+
+function renderCrumbs() {
+  const nav = $('#crumbs')
+  const sid = currentShelfId()
+  const parts = []
+  if (sid != null) {
+    const path = shelfPath(sid)
+    // In a series, the shelf you came from is a crumb too.
+    for (const s of state.series != null ? path : path.slice(0, -1)) parts.push(crumb(s.name, () => selectShelf(`shelf:${s.id}`)))
+  } else if (state.series != null) {
+    const here = state.shelf
+    parts.push(crumb(shelfName(), () => closeSeries(here)))
+  }
+  nav.hidden = !parts.length || !!state.search
+  nav.replaceChildren(...parts.flatMap((p, i) => i ? [h('span', { class: 'crumb-sep', 'aria-hidden': 'true' }, '›'), p] : [p]))
+  if (parts.length) nav.prepend(h('span', { class: 'crumb-back', 'aria-hidden': 'true' }, icon('undo')))
+}
+
 function renderHead() {
-  const n = state.books.length
+  renderCrumbs()
   const sid = currentShelfId()
   const s = sid != null ? shelfById(sid) : null
   const title = $('#shelf-title')
+  const actions = $('#shelf-actions')
+  actions.replaceChildren()
+  $('#shelf-note').hidden = state.shelf !== 'hidden'
+
+  if (state.series != null) {
+    const books = seriesBooks(state.series)
+    const name = seriesName(books)
+    title.replaceChildren(h('span', { class: 'series-mark', 'aria-hidden': 'true' }, icon('series')), name)
+    const authors = [...new Set(books.flatMap(b => b.authors.slice(0, 1)))]
+    const done = books.filter(b => b.finished_at).length
+    $('#shelf-count').textContent = [
+      plural(books.length),
+      authors.length === 1 ? authors[0] : authors.length ? `${authors.length} authors` : null,
+      done ? (done === books.length ? 'all finished' : `${done} finished`) : null,
+    ].filter(Boolean).join(' · ')
+    const next = nextInSeries(books)
+    const elsewhere = seriesBooks(state.series, state.all.filter(b => !b.hidden)).length - books.length
+    if (!state.pickFor) {
+      actions.append(...[
+        next ? h('button', { class: 'small-btn primary', onclick: () => openFresh(next), title: next.title },
+          icon('open'), (next.progress?.fraction ?? 0) > 0 ? `Continue ${seriesLabel(next) || ''}`.trim() : `Read ${seriesLabel(next) || 'next'}`) : null,
+        elsewhere > 0 && state.shelf !== 'all' ? h('button', { class: 'small-btn', onclick: () => selectShelf('all', { series: state.series }), title: 'Show the whole series from All books' },
+          `${elsewhere} more in your library`) : null,
+        h('button', { class: 'icon-btn', 'aria-label': `${name} options`, title: 'Series options', onclick: e => seriesMenu(state.series, { at: e.currentTarget }) }, icon('more')),
+      ].filter(Boolean))
+    }
+    return
+  }
+
   title.replaceChildren(...[
     s ? spine(s.color) : null,
     state.search ? `Results for “${state.search}”` : shelfName(),
   ].filter(Boolean))
   if (state.search && state.shelf !== 'all') title.append(h('span', { class: 'in-shelf' }, ` in ${shelfName()}`))
-  $('#shelf-count').textContent = plural(n)
-  const actions = $('#shelf-actions')
-  actions.replaceChildren()
+  const stacks = state.items.filter(i => i.series).length
+  const kids = state.items.filter(i => i.shelf).length
+  $('#shelf-count').textContent = state.shelf === 'series'
+    ? plural(stacks, 'series').replace('seriess', 'series')
+    : [kids ? `${kids} ${kids === 1 ? 'shelf' : 'shelves'}` : null, kids && !state.books.length ? null : plural(state.books.length)].filter(Boolean).join(' · ')
   if (s && !state.pickFor) {
     actions.append(
       h('button', { class: 'small-btn', onclick: () => pickBooksFor(s.id) }, icon('plus'), 'Add books'),
       h('button', { class: 'icon-btn', 'aria-label': `${s.name} options`, title: 'Shelf options', onclick: e => shelfMenu(s.id, { at: e.currentTarget }) }, icon('more')))
   }
-  $('#shelf-note').hidden = state.shelf !== 'hidden'
 }
+
+/** "Book 2", or "" for a book without a number. */
+const seriesLabel = b => b.series_index != null ? `Book ${seriesNum(b.series_index)}` : ''
 
 function bookCard(book) {
   const finished = !!book.finished_at
   const on = state.sel.has(book.id)
+  const inSeries = state.series != null
   return h('button', {
     class: `card${on ? ' selected' : ''}${finished ? ' finished' : ''}`,
     'data-id': book.id,
+    // In a series, drop books on each other to change the reading order.
+    'data-drop': inSeries ? `order:${book.id}` : null,
     'aria-pressed': state.selecting ? String(on) : null,
   },
   h('span', { class: 'cover-wrap' },
@@ -608,6 +949,7 @@ function bookCard(book) {
     h('span', { class: 'check', 'aria-hidden': 'true', title: 'Select' }, icon('check')),
     h('span', { class: 'info', title: 'More', role: 'button', 'aria-label': `More for ${book.title}` }, icon('more'))),
   h('div', { class: 'meta' },
+    inSeries ? h('div', { class: 'num' }, seriesLabel(book) || 'Unnumbered') : null,
     h('div', { class: 'title' }, book.title),
     h('div', { class: 'author' }, book.authors.join(', ') || 'Unknown author'),
     finished ? h('div', { class: 'done' }, icon('check'), 'Finished') : null),
@@ -615,16 +957,98 @@ function bookCard(book) {
   h('span', { class: 'pct' }, finished ? 'Done' : book.progress ? pct(book.progress.fraction) : ''))
 }
 
+/** A series folded into one stack of covers, in reading order. */
+function seriesCard({ series: key, books }) {
+  const on = books.every(b => state.sel.has(b.id))
+  const name = seriesName(books)
+  const done = books.filter(b => b.finished_at).length
+  const next = nextInSeries(books)
+  const front = next ?? books[0]
+  const reading = books.some(b => !b.finished_at && (b.progress?.fraction ?? 0) > 0)
+  const authors = [...new Set(books.flatMap(b => b.authors.slice(0, 1)))]
+  return h('button', {
+    class: `card stack${on ? ' selected' : ''}${done === books.length ? ' finished' : ''}`,
+    'data-series': key,
+    'aria-pressed': state.selecting ? String(on) : null,
+    'aria-label': `${name}, series of ${plural(books.length)}`,
+  },
+  h('span', { class: 'cover-wrap' },
+    h('span', { class: 'stack-back b2', 'aria-hidden': 'true' }, books[2] ? coverEl(books[2]) : null),
+    h('span', { class: 'stack-back b1', 'aria-hidden': 'true' }, books[1] ? coverEl(books[1]) : null),
+    coverEl({ ...front, progress: reading ? front.progress : null }),
+    h('span', { class: 'stack-count', title: plural(books.length) }, books.length),
+    h('span', { class: 'check', 'aria-hidden': 'true', title: 'Select the series' }, icon('check')),
+    h('span', { class: 'info', title: 'More', role: 'button', 'aria-label': `More for ${name}` }, icon('more'))),
+  h('div', { class: 'meta' },
+    h('div', { class: 'title' }, name),
+    h('div', { class: 'author' }, [authors.length === 1 ? authors[0] : authors.length > 1 ? `${authors[0]} and others` : null].filter(Boolean).join('')),
+    h('div', { class: 'series-line' }, icon('series'), done === books.length ? `${plural(books.length)} · all finished` : done ? `${done} of ${books.length} finished` : plural(books.length))),
+  h('span', { class: 'fmt' }, 'Series'),
+  h('span', { class: 'pct' }, done ? `${done}/${books.length}` : ''))
+}
+
+/** A sub-shelf in its parent's grid: a little bookcase with a few covers. */
+function shelfTile({ shelf: s }) {
+  const ids = new Set([s.id, ...descendantsOf(s.id).map(x => x.id)])
+  const covers = state.all.filter(b => !b.hidden && b.shelves.some(x => ids.has(x))).slice(0, 3)
+  const kids = childrenOf(s.id).length
+  return h('button', {
+    class: 'card folder',
+    'data-shelf-id': s.id,
+    'data-drop': `shelf:${s.id}`,
+    style: s.color ? { '--c': s.color } : null,
+    'aria-label': `${s.name}, shelf with ${plural(s.total)}`,
+  },
+  h('span', { class: 'cover-wrap' },
+    h('span', { class: `case${s.color ? '' : ' plain'}` },
+      h('span', { class: 'case-books' }, ...covers.map((b, i) => {
+        const c = coverEl({ ...b, progress: null })
+        c.style.setProperty('--i', i)
+        return c
+      }), covers.length ? null : h('span', { class: 'case-empty' }, 'Empty')),
+      h('span', { class: 'case-ledge', 'aria-hidden': 'true' })),
+    h('span', { class: 'info', title: 'Shelf options', role: 'button', 'aria-label': `${s.name} options` }, icon('more'))),
+  h('div', { class: 'meta' },
+    h('div', { class: 'title' }, spine(s.color), h('span', {}, s.name)),
+    h('div', { class: 'author' }, [plural(s.total), kids ? `${kids} ${kids === 1 ? 'shelf' : 'shelves'}` : null].filter(Boolean).join(' · '))),
+  h('span', { class: 'fmt' }, 'Shelf'),
+  h('span', { class: 'pct' }, ''))
+}
+
 function renderBooks() {
   const list = $('#books')
+  state.items = viewItems()
   renderHead()
   renderContinue()
   const empty = !state.books.length && !state.search && state.shelf === 'all'
   $('#empty').hidden = !empty
   $('.shelf-head').hidden = empty
   list.hidden = empty
-  list.replaceChildren(...state.books.map(bookCard))
-  if (!state.books.length && !empty) list.append(emptyShelf())
+  list.classList.toggle('in-series', state.series != null)
+  list.replaceChildren(...state.items.map(i => i.book ? bookCard(i.book) : i.series ? seriesCard(i) : shelfTile(i)))
+  if (!state.items.length && !empty) list.append(emptyShelf())
+}
+
+function openSeries(key) {
+  clearSelection({ quiet: true })
+  closeDetails()
+  state.series = key
+  $('#library-scroll').scrollTop = 0
+  renderBooks()
+  syncSelection()
+}
+
+function closeSeries(shelf = state.shelf) {
+  const key = state.series
+  state.series = null
+  clearSelection({ quiet: true })
+  if (shelf !== state.shelf) return selectShelf(shelf)
+  renderBooks()
+  syncSelection()
+  // Back where you were: on the stack you opened.
+  const card = key && $(`#books .card[data-series="${CSS.escape(key)}"]`)
+  card?.scrollIntoView({ block: 'nearest' })
+  card?.focus({ preventScroll: true })
 }
 
 function emptyShelf() {
@@ -637,7 +1061,14 @@ function emptyShelf() {
       h('p', {}, isMobile
         ? 'Choose books to put here. You can also long-press books anywhere in your library and pick Add to shelf.'
         : 'Choose books to put here, or drag books from All books onto this shelf in the sidebar.'),
-      h('button', { class: 'primary', onclick: () => pickBooksFor(sid) }, 'Choose books'))
+      h('div', { class: 'empty-actions' },
+        h('button', { class: 'primary', onclick: () => pickBooksFor(sid) }, 'Choose books'),
+        h('button', { onclick: () => newShelfInline({ parent: sid }) }, 'Make a shelf inside')))
+  }
+  if (state.shelf === 'series') {
+    return h('div', { class: 'shelf-empty' },
+      h('h2', {}, 'No series yet'),
+      h('p', {}, 'Books that name a series in their details stack together here. To make one, select books, open ⋯ and choose Series.'))
   }
   if (state.shelf === 'hidden') return h('p', { class: 'no-match' }, 'No hidden books.')
   if (state.shelf === 'finished') return h('p', { class: 'no-match' }, 'Books you mark as finished show up here.')
@@ -677,8 +1108,17 @@ function toggle(id) {
   syncSelection()
 }
 
+/** Select or unselect several books at once (a series stack). */
+function toggleMany(ids) {
+  const all = ids.every(id => state.sel.has(id))
+  for (const id of ids) all ? state.sel.delete(id) : state.sel.add(id)
+  state.anchor = ids.at(-1)
+  state.selecting = state.sel.size > 0 || state.sticky || state.pickFor != null
+  syncSelection()
+}
+
 function selectRange(id) {
-  const ids = state.books.map(b => b.id)
+  const ids = displayIds()
   const a = ids.indexOf(state.anchor ?? id), b = ids.indexOf(id)
   if (a < 0 || b < 0) return toggle(id)
   const [lo, hi] = a < b ? [a, b] : [b, a]
@@ -688,8 +1128,9 @@ function selectRange(id) {
 }
 
 function selectAll() {
-  for (const b of state.books) state.sel.add(b.id)
-  state.selecting = state.books.length > 0 || state.sticky
+  const ids = displayIds()
+  for (const id of ids) state.sel.add(id)
+  state.selecting = ids.length > 0 || state.sticky
   syncSelection()
 }
 
@@ -697,8 +1138,8 @@ function selectAll() {
 function syncSelection() {
   const on = state.selecting
   $('#library-view').classList.toggle('selecting', on)
-  for (const card of $$('#books .card')) {
-    const yes = state.sel.has(Number(card.dataset.id))
+  for (const card of $$('#books .card:not(.folder)')) {
+    const yes = cardIds(card).every(id => state.sel.has(id))
     card.classList.toggle('selected', yes)
     if (on) card.setAttribute('aria-pressed', String(yes))
     else card.removeAttribute('aria-pressed')
@@ -706,6 +1147,12 @@ function syncSelection() {
   $('#select-mode').classList.toggle('active', on)
   $('#select-mode').setAttribute('aria-pressed', String(on))
   renderSelectBar()
+}
+
+/** The book ids a card stands for: one book, or every book in a stack. */
+function cardIds(card) {
+  if (card.dataset.series != null) return state.items.find(i => i.series === card.dataset.series)?.books.map(b => b.id) ?? []
+  return card.dataset.id ? [Number(card.dataset.id)] : []
 }
 
 const selectedBooks = () => state.books.filter(b => state.sel.has(b.id))
@@ -749,7 +1196,7 @@ function renderSelectBar() {
   bar.replaceChildren(...[
     h('button', { class: 'icon-btn', 'aria-label': 'Done selecting', title: 'Done (Esc)', onclick: () => clearSelection() }, icon('close')),
     h('div', { class: 'sel-count', 'aria-live': 'polite' }, none ? 'Select books' : h('strong', {}, `${n} selected`)),
-    n < state.books.length ? barBtn('Select all', 'all', selectAll, { cls: 'quiet' }) : barBtn('Clear', 'remove', () => { state.sel.clear(); state.sticky = true; syncSelection() }, { cls: 'quiet' }),
+    n < displayIds().length ? barBtn('Select all', 'all', selectAll, { cls: 'quiet' }) : barBtn('Clear', 'remove', () => { state.sel.clear(); state.sticky = true; syncSelection() }, { cls: 'quiet' }),
     h('span', { class: 'spacer' }),
     barBtn('Add to shelf', 'shelf', el => shelfPicker([...state.sel], { at: el }), { disabled: none }),
     shelf ? barBtn('Move', 'move', el => movePicker([...state.sel], sid, { at: el }), { disabled: none }) : null,
@@ -812,6 +1259,10 @@ function bookMenu(ids, { at, fromBar = false } = {}) {
   const allFinished = books.every(b => b.finished_at)
   const allHidden = books.every(b => b.hidden)
   const tags = [...new Set(books.flatMap(b => b.tags))].sort()
+  const inSeries = books.filter(b => seriesKey(b.series))
+  const oneSeries = one && seriesKey(one.series)
+  const pos = state.series != null && one ? seriesBooks(state.series).findIndex(b => b.id === one.id) : -1
+  const count = state.series != null ? seriesBooks(state.series).length : 0
   menu([
     one && !fromBar && { label: one.progress && !one.finished_at ? `Resume at ${pct(one.progress.fraction)}` : 'Read', icon: 'open', run: () => openFresh(one) },
     one && !fromBar && { label: 'Details', icon: 'info', run: () => showDetails(one.id) },
@@ -821,6 +1272,12 @@ function bookMenu(ids, { at, fromBar = false } = {}) {
     !fromBar && shelf && { label: `Remove from ${shelf.name}`, icon: 'remove', run: () => removeFromShelf(ids, sid) },
     { label: one ? 'New shelf with this book…' : 'New shelf with these…', icon: 'plus', run: () => newShelfFor(ids) },
     '-',
+    oneSeries && state.series == null && !fromBar ? { label: `Open series “${one.series.trim()}”`, icon: 'series', run: () => openSeries(oneSeries) } : null,
+    pos > 0 ? { label: 'Earlier in the series', icon: 'up', run: () => reorderSeries([one.id], seriesBooks(state.series)[pos - 1].id, false) } : null,
+    pos >= 0 && pos < count - 1 ? { label: 'Later in the series', icon: 'down', run: () => reorderSeries([one.id], seriesBooks(state.series)[pos + 1].id, true) } : null,
+    { label: inSeries.length ? (one ? 'Change series…' : 'Set series…') : 'Put in a series…', icon: 'series', run: () => seriesDialog(ids) },
+    inSeries.length ? { label: one ? 'Take out of series' : 'Take out of their series', icon: 'remove', run: () => takeOutOfSeries(inSeries.map(b => b.id)) } : null,
+    '-',
     { label: allFinished ? 'Mark as not finished' : 'Mark as finished', icon: allFinished ? 'undo' : 'check', run: () => setFinished(ids, !allFinished) },
     !fromBar && { label: allHidden ? 'Unhide' : 'Hide', icon: allHidden ? 'show' : 'hide', run: () => setHidden(ids, !allHidden) },
     { label: 'Add a tag…', icon: 'tag', run: () => addTag(ids) },
@@ -829,6 +1286,175 @@ function bookMenu(ids, { at, fromBar = false } = {}) {
     '-',
     { label: one ? 'Delete…' : `Delete ${plural(books.length)}…`, icon: 'trash', danger: true, run: () => deleteBooks(ids) },
   ], { at, title: one ? one.title : plural(books.length) })
+}
+
+/* ---------- Series actions ---------- */
+
+const seriesSnapshot = ids => ids.map(byAnyId).filter(Boolean).map(b => ({ id: b.id, series: b.series ?? null, index: b.series_index ?? null }))
+const byAnyId = id => byId(id) ?? state.all.find(b => b.id === id)
+
+/** Change series and numbers, with Undo back to how they were. */
+async function applySeries(entries, message) {
+  const before = seriesSnapshot(entries.map(e => e.id))
+  try {
+    await api.setSeries(entries)
+  } catch (e) {
+    toast(String(e))
+    return false
+  }
+  toast(message, 4000, { label: 'Undo', run: () => api.setSeries(before).then(refresh) })
+  afterAction()
+  if (state.selected && entries.some(e => e.id === state.selected.id)) showDetails(state.selected.id)
+  return true
+}
+
+function seriesMenu(key, { at } = {}) {
+  const books = seriesBooks(key)
+  if (!books.length) return
+  const ids = books.map(b => b.id)
+  const name = seriesName(books)
+  const next = nextInSeries(books)
+  const sid = currentShelfId()
+  const shelf = sid != null ? shelfById(sid) : null
+  const allFinished = books.every(b => b.finished_at)
+  menu([
+    state.series !== key ? { label: 'Open series', icon: 'series', run: () => openSeries(key) } : null,
+    next ? { label: `${(next.progress?.fraction ?? 0) > 0 ? 'Continue' : 'Read'} ${seriesLabel(next) || `“${next.title}”`}`, icon: 'open', hint: (next.progress?.fraction ?? 0) > 0 ? pct(next.progress.fraction) : '', run: () => openFresh(next) } : null,
+    '-',
+    { label: 'Add series to shelf…', icon: 'shelf', run: () => shelfPicker(ids, { at }) },
+    shelf ? { label: `Remove series from ${shelf.name}`, icon: 'remove', run: () => removeFromShelf(ids, sid) } : null,
+    { label: allFinished ? 'Mark all as not finished' : 'Mark all as finished', icon: allFinished ? 'undo' : 'check', run: () => setFinished(ids, !allFinished) },
+    { label: 'Rename series…', icon: 'rename', run: () => renameSeries(key) },
+    { label: 'Number them in order…', icon: 'series', run: () => seriesDialog(ids) },
+    !state.selecting ? { label: 'Select its books', icon: 'select', run: () => startSelecting(ids, { sticky: false }) } : null,
+    { label: 'Hide series', icon: 'hide', run: () => setHidden(ids, true) },
+    '-',
+    { label: 'Unstack: take books out of series', icon: 'remove', run: () => takeOutOfSeries(ids) },
+    { label: `Delete ${plural(books.length)}…`, icon: 'trash', danger: true, run: () => deleteBooks(ids) },
+  ], { at, title: `${name} · ${plural(books.length)}` })
+}
+
+async function renameSeries(key) {
+  // Every book in the series across the library, hidden ones too.
+  const all = seriesBooks(key, state.all)
+  const old = seriesName(all)
+  const name = await promptText({ title: 'Rename series', label: `New name for ${plural(all.length)}`, value: old, ok: 'Rename' })
+  if (!name || name === old) return
+  const merging = state.all.some(b => seriesKey(b.series) === seriesKey(name) && seriesKey(b.series) !== key)
+  const ok = await applySeries(all.map(b => ({ id: b.id, series: name, index: b.series_index ?? null })),
+    merging ? `Joined “${old}” to the series “${name}”` : `Renamed the series to “${name}”`)
+  if (ok && state.series === key) state.series = seriesKey(name)
+}
+
+async function takeOutOfSeries(ids) {
+  const books = ids.map(byAnyId).filter(b => b && seriesKey(b.series))
+  if (!books.length) return
+  const names = [...new Set(books.map(b => b.series.trim()))]
+  await applySeries(books.map(b => ({ id: b.id, series: null, index: null })),
+    names.length === 1 ? `Took ${plural(books.length)} out of “${names[0]}”` : `Took ${plural(books.length)} out of their series`)
+}
+
+/**
+ * Put books in a series. For several books, number them in the order shown
+ * (or the series' own order if they're all in it already).
+ */
+function seriesDialog(ids) {
+  closeMenu()
+  const books = ids.map(byAnyId).filter(Boolean)
+  if (!books.length) return
+  const shown = displayIds()
+  const order = (shown.length ? [...books].sort((a, b) => (shown.indexOf(a.id) + 1 || 1e9) - (shown.indexOf(b.id) + 1 || 1e9)) : books)
+  const one = books.length === 1 ? books[0] : null
+  const names = [...new Set(books.map(b => b.series?.trim()).filter(Boolean))]
+  const same = names.length === 1 && books.every(b => seriesKey(b.series) === seriesKey(names[0]))
+  const existing = new Map()
+  for (const b of state.all) if (seriesKey(b.series)) existing.set(seriesKey(b.series), b.series.trim())
+  const listId = `series-names-${Date.now()}`
+  const name = h('input', { type: 'text', value: names.length === 1 ? names[0] : '', placeholder: 'e.g. Discworld', list: listId, maxlength: 200, autocomplete: 'off', 'aria-label': 'Series name' })
+  const datalist = h('datalist', { id: listId }, ...[...existing.values()].sort().map(v => h('option', { value: v })))
+  const number = h('input', { type: 'text', inputmode: 'decimal', value: one?.series_index ?? '', placeholder: '1', class: 'num-input', 'aria-label': 'Number in series' })
+  const start = h('input', { type: 'text', inputmode: 'decimal', value: '1', class: 'num-input', 'aria-label': 'First number' })
+  const renumber = h('input', { type: 'checkbox', checked: !same || books.some(b => b.series_index == null) })
+  const msg = h('p', { class: 'small field-msg', 'aria-live': 'polite' })
+  const preview = h('ol', { class: 'series-preview' })
+  const drawPreview = () => {
+    if (one) return
+    const from = Number(start.value || 1)
+    preview.hidden = !renumber.checked
+    preview.replaceChildren(...order.slice(0, 6).map((b, i) => h('li', {}, h('span', { class: 'n' }, Number.isFinite(from) ? seriesNum(from + i) : '?'), b.title)),
+      ...(order.length > 6 ? [h('li', { class: 'more' }, `and ${order.length - 6} more`)] : []))
+  }
+  renumber.addEventListener('change', drawPreview)
+  start.addEventListener('input', drawPreview)
+  const close = v => {
+    dlg.remove()
+    document.removeEventListener('keydown', onKey, true)
+    return v
+  }
+  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close() } }
+  const submit = async () => {
+    const series = name.value.trim()
+    if (!series) { msg.textContent = 'Give the series a name.'; name.focus(); return }
+    let entries
+    if (one) {
+      const raw = String(number.value).trim()
+      const idx = raw === '' ? null : Number(raw)
+      if (raw !== '' && (!Number.isFinite(idx) || idx < 0)) { msg.textContent = 'The number must be 0 or more, like 3 or 2.5. Or leave it empty.'; number.focus(); return }
+      entries = [{ id: one.id, series, index: idx }]
+    } else if (renumber.checked) {
+      const from = Number(String(start.value).trim() || 1)
+      if (!Number.isFinite(from) || from < 0) { msg.textContent = 'Start from 0 or more, like 1.'; start.focus(); return }
+      entries = order.map((b, i) => ({ id: b.id, series, index: from + i }))
+    } else {
+      entries = order.map(b => ({ id: b.id, series, index: seriesKey(b.series) === seriesKey(series) ? b.series_index ?? null : null }))
+    }
+    close()
+    const key = seriesKey(series)
+    const ok = await applySeries(entries, one ? `Put “${one.title}” in ${series}${entries[0].index != null ? ` as book ${seriesNum(entries[0].index)}` : ''}` : `Put ${plural(books.length)} in ${series}`)
+    // Renamed the series you're looking at: follow it.
+    if (ok && state.series != null && state.series !== key && entries.length === seriesBooks(state.series).length) {
+      state.series = key
+      refresh()
+    }
+  }
+  const dlg = h('div', { class: 'modal lib-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Series' },
+    h('form', { class: 'modal-card series-dialog', onsubmit: e => { e.preventDefault(); submit() } },
+      h('h3', {}, one ? `Series for “${one.title}”` : `Put ${plural(books.length)} in a series`),
+      h('label', { class: 'field-label' }, 'Series', name, datalist),
+      one
+        ? h('label', { class: 'field-label' }, 'Number in the series', number, h('small', {}, 'Decides the reading order. 2.5 sits between 2 and 3.'))
+        : h('div', { class: 'renumber' },
+          h('label', { class: 'row' }, renumber, h('span', {}, 'Number them in the order shown, starting at'), start),
+          preview),
+      msg,
+      h('div', { class: 'modal-actions' },
+        h('button', { type: 'button', onclick: () => close() }, 'Cancel'),
+        h('button', { type: 'submit', class: 'primary' }, 'Save'))))
+  dlg.addEventListener('pointerdown', e => { if (e.target === dlg) close() })
+  document.addEventListener('keydown', onKey, true)
+  document.body.append(dlg)
+  drawPreview()
+  name.focus()
+  name.select()
+}
+
+/**
+ * In a series: put `ids` just before (or after) the book `targetId` and
+ * number the whole series 1, 2, 3… in the new order.
+ */
+async function reorderSeries(ids, targetId, after) {
+  if (state.series == null || ids.includes(targetId)) return
+  const books = seriesBooks(state.series)
+  const moving = books.filter(b => ids.includes(b.id))
+  if (!moving.length) return
+  const rest = books.filter(b => !ids.includes(b.id))
+  const at = rest.findIndex(b => b.id === targetId) + (after ? 1 : 0)
+  rest.splice(at, 0, ...moving)
+  const changed = rest.some((b, i) => b.series_index !== i + 1)
+  if (!changed) return
+  const t = byId(targetId)
+  await applySeries(rest.map((b, i) => ({ id: b.id, series: b.series, index: i + 1 })),
+    moving.length === 1 ? `“${moving[0].title}” is now book ${rest.indexOf(moving[0]) + 1}` : `Moved ${plural(moving.length)} ${after ? 'after' : 'before'} “${t?.title}”`)
 }
 
 function newShelfFor(ids) {
@@ -855,13 +1481,19 @@ function shelfPicker(ids, { at, onDone } = {}) {
     const shown = state.shelves.filter(s => !q || s.name.toLowerCase().includes(q))
     list.replaceChildren(...shown.map(s => {
       const st = stateOf(s)
+      // A tree while browsing; the full path when filtering.
+      const label = q && s.parent_id != null
+        ? [h('span', { class: 'mi-path' }, `${shelfPath(s.id).slice(0, -1).map(x => x.name).join(' › ')} › `), s.name]
+        : s.name
       return h('button', {
         class: `menu-item picker-row ${st}`,
         role: 'menuitemcheckbox',
         'aria-checked': st === 'on' ? 'true' : st === 'mixed' ? 'mixed' : 'false',
+        'aria-label': pathLabel(s.id),
+        style: !q && s.depth ? { paddingLeft: `${10 + s.depth * 18}px` } : null,
         onclick: () => flip(s),
       }, h('span', { class: 'box', 'aria-hidden': 'true' }, st === 'on' ? icon('check') : st === 'mixed' ? icon('remove') : null),
-      spine(s.color), h('span', { class: 'mi-label' }, s.name), h('span', { class: 'mi-hint' }, s.count || ''))
+      spine(s.color), h('span', { class: 'mi-label' }, label), h('span', { class: 'mi-hint' }, s.count || ''))
     }))
     const exact = state.shelves.some(s => s.name.toLowerCase() === q)
     if (q && !exact) {
@@ -930,7 +1562,7 @@ function movePicker(ids, from, { at } = {}) {
   const others = state.shelves.filter(s => s.id !== from)
   const fromName = shelfById(from)?.name ?? 'this shelf'
   menu([
-    ...others.map(s => ({ label: s.name, icon: 'shelf', hint: s.count || '', run: () => moveBooks(ids, from, s.id) })),
+    ...others.map(s => ({ label: s.name, icon: s.depth ? null : 'shelf', indent: s.depth, hint: s.count || '', run: () => moveBooks(ids, from, s.id) })),
     others.length ? '-' : null,
     { label: 'New shelf…', icon: 'plus', run: async () => {
       const s = await newShelfDialog()
@@ -1083,6 +1715,19 @@ function wireBooks() {
 
   list.addEventListener('click', e => {
     if (suppressClick) { e.preventDefault(); return }
+    const folder = e.target.closest('.folder')
+    if (folder) {
+      const sid = Number(folder.dataset.shelfId)
+      if (e.target.closest('.info')) {
+        e.stopPropagation()
+        shelfMenu(sid, { at: e.target.closest('.info') })
+      } else if (!state.selecting) {
+        selectShelf(`shelf:${sid}`)
+      }
+      return
+    }
+    const stack = e.target.closest('.card.stack')
+    if (stack) return clickStack(e, stack)
     const card = e.target.closest('.card')
     if (!card) return
     const id = Number(card.dataset.id)
@@ -1108,19 +1753,25 @@ function wireBooks() {
     const card = e.target.closest('.card')
     if (!card) return
     e.preventDefault()
-    const id = Number(card.dataset.id)
-    const ids = state.sel.has(id) ? [...state.sel] : [id]
     const at = e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : card
-    bookMenu(ids, { at })
+    if (card.classList.contains('folder')) return shelfMenu(Number(card.dataset.shelfId), { at })
+    const ids = cardIds(card)
+    const inSel = ids.every(id => state.sel.has(id))
+    if (card.dataset.series != null && !(inSel && state.sel.size > ids.length)) return seriesMenu(card.dataset.series, { at })
+    bookMenu(inSel ? [...state.sel] : ids, { at })
   })
 
-  // Long-press (touch) starts selecting, like Android's own apps.
+  // Long-press (touch) starts selecting, like Android's own apps. On a
+  // sub-shelf it opens the shelf's menu.
   onLongPress(list, e => {
     const card = e.target.closest('.card')
     if (!card) return
-    const id = Number(card.dataset.id)
-    if (!state.selecting) startSelecting([id], { sticky: false })
-    else if (!state.sel.has(id)) toggle(id)
+    if (card.classList.contains('folder')) return shelfMenu(Number(card.dataset.shelfId), { at: card })
+    const ids = cardIds(card)
+    const inSel = ids.every(id => state.sel.has(id))
+    if (!state.selecting) startSelecting(ids, { sticky: false })
+    else if (!inSel) toggleMany(ids)
+    else if (card.dataset.series != null && state.sel.size === ids.length) seriesMenu(card.dataset.series, { at: card })
     else bookMenu([...state.sel], { at: card })
   })
 
@@ -1128,13 +1779,13 @@ function wireBooks() {
   list.addEventListener('pointerdown', e => {
     if (e.button !== 0 || e.pointerType !== 'mouse') return
     const card = e.target.closest('.card')
-    if (!card || e.target.closest('.info, .check')) return
+    if (!card || card.classList.contains('folder') || e.target.closest('.info, .check')) return
     const sx = e.clientX, sy = e.clientY
     const move = ev => {
       if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return
       cleanup()
-      const id = Number(card.dataset.id)
-      const ids = state.sel.has(id) ? [...state.sel] : [id]
+      const own = cardIds(card)
+      const ids = own.every(id => state.sel.has(id)) && own.length ? [...state.sel] : own
       dragBooks(ids, ev)
     }
     const cleanup = () => {
@@ -1146,10 +1797,36 @@ function wireBooks() {
   })
 }
 
-function dropAction(target, ids, shift) {
+function clickStack(e, card) {
+  const key = card.dataset.series
+  const ids = cardIds(card)
+  if (e.target.closest('.info')) {
+    e.stopPropagation()
+    const inSel = ids.every(id => state.sel.has(id)) && state.sel.size > ids.length
+    return inSel ? bookMenu([...state.sel], { at: e.target.closest('.info') }) : seriesMenu(key, { at: e.target.closest('.info') })
+  }
+  if (e.target.closest('.check')) return toggleMany(ids)
+  if (e.shiftKey && (state.selecting || state.anchor != null)) {
+    selectRange(ids[0])
+    return selectRange(ids.at(-1))
+  }
+  if (state.selecting) return toggleMany(ids)
+  if (e.ctrlKey || e.metaKey) return startSelecting(ids, { sticky: false })
+  openSeries(key)
+}
+
+function dropAction(target, ids, shift, ev) {
   if (!target) return null
   const d = target.dataset.drop
   const sid = currentShelfId()
+  if (d?.startsWith('order:')) {
+    const to = Number(d.slice(6))
+    if (ids.includes(to)) return null
+    const r = target.getBoundingClientRect()
+    const after = ev ? ev.clientX > r.left + r.width / 2 : false
+    const t = byId(to)
+    return { label: `${after ? 'After' : 'Before'} ${seriesLabel(t) || `“${t?.title}”`}`, side: after ? 'after' : 'before', run: () => reorderSeries(ids, to, after) }
+  }
   if (d === 'new') return { label: 'New shelf with these', run: () => newShelfFor(ids) }
   if (d === 'hidden') return { label: 'Hide', run: () => setHidden(ids, true) }
   if (d === 'finished') return { label: 'Mark finished', run: () => setFinished(ids, true) }
@@ -1180,15 +1857,19 @@ function dragBooks(ids, startEvent) {
   let target = null
   let action = null
   const hint = sid != null ? ' · Shift to move' : ''
+  let lastMove = startEvent
   const place = ev => {
+    lastMove = ev
     ghost.style.transform = `translate(${ev.clientX + 14}px, ${ev.clientY + 10}px)`
     const t = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-drop]') ?? null
     if (t !== target) {
-      target?.classList.remove('drop-target')
+      target?.classList.remove('drop-target', 'drop-before', 'drop-after')
       target = t
     }
-    action = dropAction(target, ids, ev.shiftKey)
+    action = dropAction(target, ids, ev.shiftKey, ev)
     target?.classList.toggle('drop-target', !!action)
+    target?.classList.toggle('drop-before', action?.side === 'before')
+    target?.classList.toggle('drop-after', action?.side === 'after')
     label.textContent = action ? action.label : `${plural(books.length)}${target ? '' : `${state.shelves.length ? ' · drop on a shelf' : ''}${hint}`}`
     ghost.classList.toggle('armed', !!action)
   }
@@ -1198,7 +1879,7 @@ function dragBooks(ids, startEvent) {
     removeEventListener('keydown', key, true)
     swallowNextClick()
     document.body.classList.remove('book-drag')
-    target?.classList.remove('drop-target')
+    target?.classList.remove('drop-target', 'drop-before', 'drop-after')
     if (ev && action) {
       target.classList.add('dropped')
       setTimeout(() => target.classList.remove('dropped'), 450)
@@ -1211,7 +1892,7 @@ function dragBooks(ids, startEvent) {
   }
   const key = e => {
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); action = null; end(null) }
-    if (e.key === 'Shift' && target) action = dropAction(target, ids, true)
+    if (e.key === 'Shift' && target) action = dropAction(target, ids, true, lastMove)
   }
   addEventListener('pointermove', place)
   addEventListener('pointerup', end)
@@ -1224,7 +1905,7 @@ function wireMarquee() {
   const sc = $('#library-scroll')
   sc.addEventListener('pointerdown', e => {
     if (e.button !== 0 || e.pointerType !== 'mouse') return
-    if (e.target.closest('.card, button, input, select, a, .resume, #empty, .shelf-empty')) return
+    if (e.target.closest('.card, button, input, select, a, .resume, #empty, .shelf-empty, .crumbs')) return
     if (state.pickFor == null && !$('#books').contains(e.target) && e.target !== sc && !e.target.closest('.shelf-head, #continue')) return
     const r0 = sc.getBoundingClientRect()
     const sx = e.clientX - r0.left + sc.scrollLeft, sy = e.clientY - r0.top + sc.scrollTop
@@ -1237,9 +1918,9 @@ function wireMarquee() {
         box = h('div', { class: 'marquee' })
         sc.append(box)
         document.body.classList.add('marqueeing')
-        rects = $$('#books .card').map(c => {
+        rects = $$('#books .card:not(.folder)').map(c => {
           const r = c.getBoundingClientRect()
-          return { id: Number(c.dataset.id), l: r.left - r0.left + sc.scrollLeft, t: r.top - r0.top + sc.scrollTop, r: r.right - r0.left + sc.scrollLeft, b: r.bottom - r0.top + sc.scrollTop }
+          return { ids: cardIds(c), l: r.left - r0.left + sc.scrollLeft, t: r.top - r0.top + sc.scrollTop, r: r.right - r0.left + sc.scrollLeft, b: r.bottom - r0.top + sc.scrollTop }
         })
       }
       // Scroll when the pointer nears the top or bottom edge.
@@ -1248,7 +1929,7 @@ function wireMarquee() {
       const l = Math.min(sx, cx), t = Math.min(sy, cy), rr = Math.max(sx, cx), b = Math.max(sy, cy)
       Object.assign(box.style, { left: `${l}px`, top: `${t}px`, width: `${rr - l}px`, height: `${b - t}px` })
       state.sel = new Set(base)
-      for (const c of rects) if (c.l < rr && c.r > l && c.t < b && c.b > t) state.sel.add(c.id)
+      for (const c of rects) if (c.l < rr && c.r > l && c.t < b && c.b > t) for (const id of c.ids) state.sel.add(id)
       state.selecting = state.sel.size > 0 || state.sticky || state.pickFor != null
       syncSelection()
     }
@@ -1276,7 +1957,9 @@ function wireMarquee() {
     menu([
       state.books.length ? { label: 'Select all', icon: 'all', hint: navigator.platform.startsWith('Mac') ? '⌘A' : 'Ctrl+A', run: () => { startSelecting([], { sticky: true }); selectAll() } } : null,
       { label: 'New shelf…', icon: 'plus', run: () => newShelfInline() },
+      sid != null ? { label: 'New shelf inside this one…', icon: 'folder', run: () => newShelfInline({ parent: sid }) } : null,
       sid != null ? { label: 'Add books to this shelf…', icon: 'shelf', run: () => pickBooksFor(sid) } : null,
+      state.series == null ? { label: 'Group series into stacks', icon: 'stack', checked: state.groupSeries, run: () => setGroupSeries(!state.groupSeries) } : null,
       '-',
       { label: 'Add books from files…', icon: 'open', run: importFiles },
     ], { at: { x: e.clientX, y: e.clientY } })
@@ -1294,6 +1977,7 @@ function onKey(e) {
   } else if (e.key === 'Escape') {
     if (state.selecting) { e.preventDefault(); clearSelection() }
     else if (!$('#details').hidden) closeDetails()
+    else if (state.series != null) { e.preventDefault(); closeSeries() }
   } else if ((e.key === 'Delete' || (e.key === 'Backspace' && mod)) && state.sel.size) {
     e.preventDefault()
     deleteBooks([...state.sel])
@@ -1321,7 +2005,9 @@ async function showDetails(id) {
       h('button', { class: 'chip add', onclick: e => detailsShelfPicker(book, e.currentTarget) }, icon('plus'), onShelves.length ? 'Shelf' : 'Add to shelf')),
     book.description ? h('p', { class: 'desc' }, book.description) : null,
     h('dl', {},
-      book.series ? [h('dt', {}, 'Series'), h('dd', {}, `${book.series}${book.series_index != null ? ` #${book.series_index}` : ''}`)] : null,
+      book.series ? [h('dt', {}, 'Series'), h('dd', {},
+        h('button', { class: 'quiet-link', title: 'Show the series in order', onclick: () => { const k = seriesKey(book.series); closeDetails(); selectShelf('all', { series: k }) } },
+          `${book.series.trim()}${book.series_index != null ? `, book ${seriesNum(book.series_index)}` : ''}`))] : null,
       book.publisher ? [h('dt', {}, 'Publisher'), h('dd', {}, book.publisher)] : null,
       book.language ? [h('dt', {}, 'Language'), h('dd', {}, book.language)] : null,
       book.tags.length ? [h('dt', {}, 'Tags'), h('dd', {}, book.tags.join(', '))] : null,
