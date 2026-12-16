@@ -434,3 +434,51 @@ fn stamps_order_by_time_then_device() {
     assert_eq!(stamp_device(&stamp(5, 1, "dev1")), "dev1");
     assert_eq!(stamp_ms(&stamp(1234, 1, "x")), 1234);
 }
+
+#[test]
+fn book_files_travel_and_removed_books_stay_removed() {
+    let (c, t) = cloud();
+    let a = device("A");
+    let b = device("B");
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("Alpha.txt");
+    std::fs::write(&file, "Once upon a time.\n".repeat(200)).unwrap();
+    let id = match crate::import::import_file(&mut a.lib.lock().unwrap(), &file) {
+        crate::import::ImportOutcome::Added { book } => book.id,
+        o => panic!("{o:?}"),
+    };
+    let hash = a.lib.lock().unwrap().get_book(id).unwrap().file_hash;
+    a.lib
+        .lock()
+        .unwrap()
+        .save_annotation(id, &highlight("kept"))
+        .unwrap();
+    a.sync(&t);
+    let scratch = tempfile::tempdir().unwrap();
+    let r = sync_files(&a.lib, &t, scratch.path(), |_| {}).unwrap();
+    assert_eq!((r.uploaded, r.downloaded), (1, 0));
+    assert!(c.path().join(format!("books/{hash}.txt")).exists());
+    // Nothing left to upload the second time.
+    assert_eq!(
+        sync_files(&a.lib, &t, scratch.path(), |_| {})
+            .unwrap()
+            .uploaded,
+        0
+    );
+
+    b.sync(&t);
+    let r = sync_files(&b.lib, &t, scratch.path(), |_| {}).unwrap();
+    assert_eq!((r.uploaded, r.downloaded, r.failed.len()), (0, 1, 0));
+    b.sync(&t);
+    assert_eq!(b.notes(&hash), vec!["kept"]);
+
+    // Removed on B: not downloaded again, and still on A.
+    let bid = b.id(&hash);
+    b.lib.lock().unwrap().delete_books(&[bid]);
+    b.sync(&t);
+    let r = sync_files(&b.lib, &t, scratch.path(), |_| {}).unwrap();
+    assert_eq!(r.downloaded, 0);
+    assert!(b.lib.lock().unwrap().find_by_hash(&hash).unwrap().is_none());
+    a.sync(&t);
+    assert_eq!(a.notes(&hash), vec!["kept"]);
+}

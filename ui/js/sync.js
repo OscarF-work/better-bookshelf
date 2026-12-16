@@ -12,6 +12,7 @@ let status = null
 let lastRun = 0
 let running = false
 let onChanged = () => {}
+let filesLine = null
 
 const ago = iso => {
   if (!iso) return 'never'
@@ -35,6 +36,7 @@ function renderLink() {
   const btn = $('#sync-btn')
   if (!btn) return
   if (!status || status.kind === 'none') btn.textContent = 'Sync: off'
+  else if (running && filesLine) btn.textContent = filesLine
   else if (running) btn.textContent = 'Syncing…'
   else if (status.last_error) btn.textContent = 'Sync: needs attention'
   else btn.textContent = `Synced ${ago(status.last_sync)}`
@@ -56,8 +58,15 @@ export async function syncSoon(force = false) {
 
 function onDone(report) {
   running = false
+  filesLine = null
   loadStatus()
-  if (report.received > 0) onChanged()
+  const f = report.files
+  if (report.received > 0 || f?.downloaded > 0) onChanged()
+  if (f?.downloaded > 0) toast(`Added ${f.downloaded === 1 ? 'a book' : `${f.downloaded} books`} from your other devices.`)
+  if (f?.failed?.length) {
+    console.warn('book file sync', f.failed)
+    toast(`${f.failed.length === 1 ? 'A book' : `${f.failed.length} books`} didn't sync: ${f.failed[0]}`, 8000)
+  }
   const open = currentBookId()
   for (const m of report.progress_moves) {
     if (m.book_id === open) {
@@ -101,6 +110,13 @@ function connectedView(redraw, close) {
   const others = status.devices.length
     ? h('ul', { class: 'sync-devices' }, status.devices.map(d => h('li', {}, d.name)))
     : h('p', { class: 'muted small' }, 'No other devices yet. Connect Better Bookshelf on your other devices to the same place.')
+  const books = h('input', { type: 'checkbox', checked: status.books || null })
+  books.onchange = async () => {
+    try {
+      status = await api.syncSetBooks(books.checked)
+      if (books.checked) syncSoon(true)
+    } catch (e) { toast(String(e), 5000); books.checked = !books.checked }
+  }
   const now = h('button', {
     class: 'primary',
     onclick: async () => {
@@ -120,7 +136,9 @@ function connectedView(redraw, close) {
       h('small', {}, 'Shown on your other devices, for example “You read further on Pixel”.')),
     h('p', { class: 'field-label' }, 'Other devices'),
     others,
-    h('p', { class: 'muted small' }, 'Synced: reading position, highlights, notes, bookmarks, shelves, series, finished and hidden books, and edited book details. Book files are not synced yet: add the same book on each device and its notes and place follow. Removing a book from one device leaves it on the others.'),
+    h('label', { class: 'row sync-books' }, books, h('span', {}, 'Also sync book files',
+      h('small', {}, 'Books you add on one device appear on the others. Uses space in your storage; books you remove from this device are not downloaded again.'))),
+    h('p', { class: 'muted small' }, 'Synced: reading position, highlights, notes, bookmarks, shelves, series, finished and hidden books, and edited book details. Removing a book from one device leaves it on the others.'),
     h('div', { class: 'modal-actions' },
       h('button', {
         class: 'danger-link',
@@ -227,7 +245,11 @@ export async function initSync({ changed }) {
   $('#sync-btn').onclick = openDialog
   api.onSyncStarted(() => { running = true; renderLink() })
   api.onSyncDone(onDone)
-  api.onSyncError(() => { running = false; loadStatus() })
+  api.onSyncError(() => { running = false; filesLine = null; loadStatus() })
+  api.onSyncFiles(p => {
+    filesLine = `${p.action === 'upload' ? 'Uploading' : 'Downloading'} books ${p.done + 1} of ${p.total}`
+    renderLink()
+  })
   await loadStatus()
   syncSoon(true)
   setInterval(() => syncSoon(), EVERY)

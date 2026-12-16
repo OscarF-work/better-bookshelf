@@ -895,3 +895,6 @@ body.reordering, body.reordering * { cursor: grabbing !important; }
 .danger-link:hover { border: none; }
 #sync-btn.warn { color: var(--brass); }
 .sync-tabs button { line-height: 1.2; padding: 7px 12px; }
+.sync-books { display: flex; gap: 10px; align-items: flex-start; margin: 4px 0 14px; font-size: 14px; }
+.sync-books input { width: auto; margin-top: 3px; }
+.sync-books small { display: block; color: var(--graphite); font-size: 12.5px; margin-top: 3px; }

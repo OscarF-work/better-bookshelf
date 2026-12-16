@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use library_core::sync::{
-    self as engine, Device, FolderTransport, SyncReport, Transport, WebDavTransport,
+    self as engine, Device, FilesReport, FolderTransport, SyncReport, Transport, WebDavTransport,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -29,9 +29,19 @@ pub enum Connection {
     Folder { path: String },
 }
 
+/// What `sync.json` holds.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Saved {
+    #[serde(flatten)]
+    connection: Connection,
+    /// Also sync book files.
+    #[serde(default)]
+    books: bool,
+}
+
 #[derive(Default)]
 pub struct SyncState {
-    config: Mutex<Connection>,
+    config: Mutex<Saved>,
     /// Held for the whole of a run: only one sync at a time.
     running: Mutex<()>,
     last_error: Mutex<Option<String>>,
@@ -57,7 +67,7 @@ impl SyncState {
         }
     }
 
-    fn save(&self, c: &Connection) -> CmdResult<()> {
+    fn save(&self, c: &Saved) -> CmdResult<()> {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir).map_err(err)?;
         }
@@ -70,7 +80,11 @@ impl SyncState {
     }
 
     fn connection(&self) -> CmdResult<Connection> {
-        Ok(self.config.lock().map_err(err)?.clone())
+        Ok(self.config.lock().map_err(err)?.connection.clone())
+    }
+
+    fn books(&self) -> CmdResult<bool> {
+        Ok(self.config.lock().map_err(err)?.books)
     }
 }
 
@@ -120,6 +134,8 @@ pub struct Status {
     last_sync: Option<String>,
     last_error: Option<String>,
     running: bool,
+    /// Book files are synced too.
+    books: bool,
     /// Folder sync is offered on desktop only (Android can't keep a cloud
     /// folder on disk).
     folder_supported: bool,
@@ -146,6 +162,7 @@ fn status(app: &AppHandle) -> CmdResult<Status> {
         last_sync: engine::last_sync(&lib).map_err(err)?,
         last_error,
         running,
+        books: st.books()?,
         folder_supported: cfg!(desktop),
     })
 }
@@ -185,7 +202,11 @@ async fn connect(app: AppHandle, c: Connection, device_name: String) -> CmdResul
             lib.set_sync_device_name(&device_name).map_err(err)?;
             lib.reset_sync().map_err(err)?;
         }
-        st.save(&c)?;
+        let books = st.books()?;
+        st.save(&Saved {
+            connection: c,
+            books,
+        })?;
         *st.last_error.lock().map_err(err)? = None;
         Ok(())
     })
@@ -235,22 +256,45 @@ pub async fn sync_connect_folder(
 #[tauri::command]
 pub fn sync_disconnect(app: AppHandle) -> CmdResult<Status> {
     let st = app.state::<SyncState>();
-    st.save(&Connection::None)?;
+    let books = st.books()?;
+    st.save(&Saved {
+        connection: Connection::None,
+        books,
+    })?;
     *st.last_error.lock().map_err(err)? = None;
     status(&app)
+}
+
+#[tauri::command]
+pub fn sync_set_books(app: AppHandle, on: bool) -> CmdResult<Status> {
+    let st = app.state::<SyncState>();
+    let connection = st.connection()?;
+    st.save(&Saved {
+        connection,
+        books: on,
+    })?;
+    status(&app)
+}
+
+/// A run's report, plus what book file sync did when it's on.
+#[derive(Serialize, Clone)]
+pub struct RunReport {
+    #[serde(flatten)]
+    report: SyncReport,
+    files: Option<FilesReport>,
 }
 
 /// Run a sync now. Returns `None` when sync is off or a run is already going.
 /// Emits `sync-done` with the report (or `sync-error`) either way, so any
 /// part of the UI can react.
 #[tauri::command]
-pub async fn sync_now(app: AppHandle) -> CmdResult<Option<SyncReport>> {
+pub async fn sync_now(app: AppHandle) -> CmdResult<Option<RunReport>> {
     tauri::async_runtime::spawn_blocking(move || run(&app))
         .await
         .map_err(err)?
 }
 
-fn run(app: &AppHandle) -> CmdResult<Option<SyncReport>> {
+fn run(app: &AppHandle) -> CmdResult<Option<RunReport>> {
     let st = app.state::<SyncState>();
     let Ok(_guard) = st.running.try_lock() else {
         return Ok(None);
@@ -260,7 +304,34 @@ fn run(app: &AppHandle) -> CmdResult<Option<SyncReport>> {
     };
     let _ = app.emit("sync-started", ());
     let state = app.state::<AppState>();
-    match engine::sync(&state.library, t.as_ref()) {
+    let result = engine::sync(&state.library, t.as_ref()).and_then(|report| {
+        if !st.books().unwrap_or(false) {
+            return Ok(RunReport {
+                report,
+                files: None,
+            });
+        }
+        let tmp = app
+            .path()
+            .app_cache_dir()
+            .map(|d| d.join("sync-download"))
+            .map_err(|e| library_core::Error::Invalid(e.to_string()))?;
+        let files = engine::sync_files(&state.library, t.as_ref(), &tmp, |p| {
+            let _ = app.emit("sync-files", &p);
+        })?;
+        let mut report = report;
+        if files.downloaded > 0 {
+            // Downloaded books pick up their place, notes and shelves.
+            let again = engine::sync(&state.library, t.as_ref())?;
+            report.received += again.received;
+            report.uploaded |= again.uploaded;
+        }
+        Ok(RunReport {
+            report,
+            files: Some(files),
+        })
+    });
+    match result {
         Ok(report) => {
             *st.last_error.lock().map_err(err)? = None;
             let _ = app.emit("sync-done", &report);

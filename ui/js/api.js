@@ -67,6 +67,8 @@ export const api = {
   syncConnectWebdav: (url, user, password, deviceName) => invoke('sync_connect_webdav', { url, user, password, deviceName }),
   syncConnectFolder: (path, deviceName) => invoke('sync_connect_folder', { path, deviceName }),
   syncDisconnect: () => invoke('sync_disconnect'),
+  syncSetBooks: on => invoke('sync_set_books', { on }),
+  onSyncFiles: cb => T.event.listen('sync-files', e => cb(e.payload)),
   syncSetDeviceName: name => invoke('sync_set_device_name', { name }),
   onSyncStarted: cb => T.event.listen('sync-started', () => cb()),
   onSyncDone: cb => T.event.listen('sync-done', e => cb(e.payload)),

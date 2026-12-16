@@ -27,6 +27,7 @@
 //! others: its synced values are kept, and come back if the same file is
 //! imported again.
 
+pub mod files;
 pub mod transport;
 pub mod webdav;
 
@@ -42,6 +43,7 @@ use sha2::{Digest, Sha256};
 use crate::db::{author_sort_key, now as now_rfc3339, sort_key, Library};
 use crate::error::{Error, Result};
 
+pub use files::{sync_files, FilesReport};
 pub use transport::{FolderTransport, RemoteFile, Transport};
 pub use webdav::WebDavTransport;
 
@@ -529,6 +531,7 @@ fn diff_local(
     snap: &BTreeMap<String, Local>,
     books: &HashSet<String>,
     clock: &mut Clock,
+    removed: &mut HashSet<String>,
 ) -> usize {
     let mut changed = 0;
     for (key, local) in snap {
@@ -575,7 +578,12 @@ fn diff_local(
             continue;
         }
         match key_book(key, st.value.as_ref()) {
-            Some(h) if !books.contains(h) => st.applied = false,
+            Some(h) if !books.contains(h) => {
+                if key.starts_with("b/") {
+                    removed.insert(h.to_string());
+                }
+                st.applied = false
+            }
             _ => {
                 st.deleted = true;
                 st.stamp = clock.tick();
@@ -1015,7 +1023,14 @@ pub fn merge(
 
     let books = lib.book_ids_by_hash()?;
     let present: HashSet<String> = books.keys().cloned().collect();
-    report.sent += diff_local(&mut state, &lib.snapshot()?, &present, &mut clock);
+    let mut removed = HashSet::new();
+    report.sent += diff_local(
+        &mut state,
+        &lib.snapshot()?,
+        &present,
+        &mut clock,
+        &mut removed,
+    );
 
     // Merge: per key, the newest stamp wins.
     let mut names: HashMap<String, String> = HashMap::new();
@@ -1146,7 +1161,13 @@ pub fn merge(
     if !waiting.is_empty() {
         let books = lib.book_ids_by_hash()?;
         let present: HashSet<String> = books.keys().cloned().collect();
-        report.sent += diff_local(&mut state, &lib.snapshot()?, &present, &mut clock);
+        report.sent += diff_local(
+            &mut state,
+            &lib.snapshot()?,
+            &present,
+            &mut clock,
+            &mut removed,
+        );
     }
 
     // Save the merged state.
@@ -1192,6 +1213,19 @@ pub fn merge(
                 )?;
             }
         }
+        // Books removed here by hand aren't downloaded again by file sync;
+        // importing one again lifts that.
+        for h in &removed {
+            tx.execute(
+                "INSERT OR IGNORE INTO sync_meta (key, value) VALUES (?1, '1')",
+                [format!("skip:{h}")],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM sync_meta WHERE key LIKE 'skip:%'
+             AND substr(key, 6) IN (SELECT file_hash FROM books)",
+            [],
+        )?;
         tx.execute(
             "INSERT OR IGNORE INTO sync_meta (key, value) VALUES ('synced_once', '1')",
             [],

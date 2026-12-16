@@ -43,7 +43,7 @@ Keep your place, highlights, notes, bookmarks, shelves, series, finished and hid
 - **WebDAV server**: Nextcloud, ownCloud, Koofr, Synology and others. Works on desktop and Android.
 - **Cloud folder** (desktop): any folder that Dropbox, OneDrive, iCloud Drive or Syncthing keeps in sync.
 
-There is no Better Bookshelf server: each device writes one small file to a `devices/` folder in the place you choose and reads the others'. When two devices disagree the newest change wins, per item, so highlights made on two devices are both kept. If another device moves a book back, a message offers to keep your place. Books are matched by their file's fingerprint, so add the same book file on each device. Removing a book from one device leaves it on the others.
+There is no Better Bookshelf server: each device writes one small file to a `devices/` folder in the place you choose and reads the others'. When two devices disagree the newest change wins, per item, so highlights made on two devices are both kept. If another device moves a book back, a message offers to keep your place. Books are matched by their file's fingerprint. Turn on **Also sync book files** to upload each book once (to `books/<fingerprint>`) and have new books appear on your other devices; otherwise add the same file on each device and its notes and place follow. Removing a book from one device leaves it on the others, and it isn't downloaded there again.
 
 
 ```
