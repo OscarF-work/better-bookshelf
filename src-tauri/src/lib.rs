@@ -663,6 +663,7 @@ pub fn run() {
             sync::sync_set_device_name,
             sync::sync_connect_webdav,
             sync::sync_connect_folder,
+            sync::sync_connect_gdrive,
             sync::sync_disconnect,
             sync::sync_set_books,
             sync::sync_now,

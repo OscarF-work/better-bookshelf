@@ -107,6 +107,9 @@ jobs:
         id: tauri
         env:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # Google Drive sync: compiled in when set, otherwise the option is hidden.
+          BB_GOOGLE_CLIENT_ID: ${{ vars.BB_GOOGLE_CLIENT_ID }}
+          BB_GOOGLE_CLIENT_SECRET: ${{ secrets.BB_GOOGLE_CLIENT_SECRET }}
         with:
           # Adds the signed update bundles (and their .sig files) to the build.
           args: ${{ matrix.args }} --config src-tauri/tauri.updater.conf.json
@@ -192,6 +195,9 @@ jobs:
             echo "keyAlias=$KEY_ALIAS"
           } > src-tauri/gen/android/keystore.properties
       - name: Build APK
+        env:
+          BB_GOOGLE_CLIENT_ID: ${{ vars.BB_GOOGLE_CLIENT_ID }}
+          BB_GOOGLE_CLIENT_SECRET: ${{ secrets.BB_GOOGLE_CLIENT_SECRET }}
         run: |
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           npx tauri android build --apk

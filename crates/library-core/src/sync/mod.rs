@@ -28,6 +28,7 @@
 //! imported again.
 
 pub mod files;
+pub mod gdrive;
 pub mod transport;
 pub mod webdav;
 
@@ -44,6 +45,7 @@ use crate::db::{author_sort_key, now as now_rfc3339, sort_key, Library};
 use crate::error::{Error, Result};
 
 pub use files::{sync_files, FilesReport};
+pub use gdrive::GDriveTransport;
 pub use transport::{FolderTransport, RemoteFile, Transport};
 pub use webdav::WebDavTransport;
 

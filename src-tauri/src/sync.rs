@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use library_core::sync::{
-    self as engine, Device, FilesReport, FolderTransport, SyncReport, Transport, WebDavTransport,
+    self as engine, Device, FilesReport, FolderTransport, GDriveTransport, SyncReport, Transport,
+    WebDavTransport,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -27,6 +28,8 @@ pub enum Connection {
     },
     /// A folder another program keeps in sync (desktop only).
     Folder { path: String },
+    /// The app's hidden folder in the reader's Google Drive.
+    Gdrive { refresh_token: String },
 }
 
 /// What `sync.json` holds.
@@ -119,6 +122,11 @@ fn transport(c: &Connection) -> CmdResult<Option<Box<dyn Transport>>> {
             WebDavTransport::new(url, user, password).map_err(err)?,
         )),
         Connection::Folder { path } => Some(Box::new(FolderTransport::new(path))),
+        Connection::Gdrive { refresh_token } => {
+            let client = engine::gdrive::Client::built_in()
+                .ok_or("this build of Better Bookshelf can't use Google Drive")?;
+            Some(Box::new(GDriveTransport::new(client, refresh_token)))
+        }
     })
 }
 
@@ -139,6 +147,8 @@ pub struct Status {
     /// Folder sync is offered on desktop only (Android can't keep a cloud
     /// folder on disk).
     folder_supported: bool,
+    /// This build has a Google sign-in client.
+    gdrive_supported: bool,
 }
 
 fn status(app: &AppHandle) -> CmdResult<Status> {
@@ -150,6 +160,7 @@ fn status(app: &AppHandle) -> CmdResult<Status> {
         Connection::None => ("none", None, None),
         Connection::Webdav { url, user, .. } => ("webdav", Some(url.clone()), Some(user.clone())),
         Connection::Folder { path } => ("folder", Some(path.clone()), None),
+        Connection::Gdrive { .. } => ("gdrive", None, None),
     };
     let running = st.running.try_lock().is_err();
     let last_error = st.last_error.lock().map_err(err)?.clone();
@@ -164,6 +175,7 @@ fn status(app: &AppHandle) -> CmdResult<Status> {
         running,
         books: st.books()?,
         folder_supported: cfg!(desktop),
+        gdrive_supported: engine::gdrive::Client::built_in().is_some(),
     })
 }
 
@@ -251,6 +263,25 @@ pub async fn sync_connect_folder(
     // A sub-folder keeps our files apart from the reader's own.
     let path = p.join("Better Bookshelf").to_string_lossy().into_owned();
     connect(app, Connection::Folder { path }, device_name).await
+}
+
+/// Sign in with Google in the browser, then connect to Drive's app folder.
+#[tauri::command]
+pub async fn sync_connect_gdrive(app: AppHandle, device_name: String) -> CmdResult<Status> {
+    use tauri_plugin_opener::OpenerExt;
+    let client = engine::gdrive::Client::built_in()
+        .ok_or("this build of Better Bookshelf can't use Google Drive")?;
+    let sign_in = engine::gdrive::SignIn::start(client).map_err(err)?;
+    app.opener()
+        .open_url(sign_in.url.as_str(), None::<&str>)
+        .map_err(err)?;
+    let refresh_token = tauri::async_runtime::spawn_blocking(move || {
+        sign_in.finish(std::time::Duration::from_secs(5 * 60))
+    })
+    .await
+    .map_err(err)?
+    .map_err(err)?;
+    connect(app, Connection::Gdrive { refresh_token }, device_name).await
 }
 
 #[tauri::command]

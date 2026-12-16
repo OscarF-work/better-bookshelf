@@ -18,6 +18,8 @@ lopdf = { version = "0.36", default-features = false }
 mobi = "0.8"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 flate2 = "1"
+base64 = "0.22"
+getrandom = "0.2"
 encoding_rs = "0.8"
 ureq = "2"
 url = "2"

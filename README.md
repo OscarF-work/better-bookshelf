@@ -40,6 +40,7 @@ It's like Calibre, with a cleaner UI. Built with a Rust core and a Tauri 2 shell
 
 Keep your place, highlights, notes, bookmarks, shelves, series, finished and hidden books and edited book details the same on every device. Click **Sync** at the bottom of the sidebar and choose where to sync:
 
+- **Google Drive**: sign in with Google; files go to a hidden app folder only Better Bookshelf can see. Available in builds made with a Google OAuth client (see below).
 - **WebDAV server**: Nextcloud, ownCloud, Koofr, Synology and others. Works on desktop and Android.
 - **Cloud folder** (desktop): any folder that Dropbox, OneDrive, iCloud Drive or Syncthing keeps in sync.
 

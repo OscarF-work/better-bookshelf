@@ -105,7 +105,9 @@ function openDialog() {
 function connectedView(redraw, close) {
   const where = status.kind === 'webdav'
     ? `WebDAV: ${status.target}${status.user ? ` (${status.user})` : ''}`
-    : `Folder: ${status.target}`
+    : status.kind === 'gdrive'
+      ? 'Google Drive (a hidden app folder; manage it in Drive under Settings › Manage apps)'
+      : `Folder: ${status.target}`
   const nameInput = h('input', { type: 'text', value: status.device_name, maxlength: 60 })
   const others = status.devices.length
     ? h('ul', { class: 'sync-devices' }, status.devices.map(d => h('li', {}, d.name)))
@@ -165,14 +167,16 @@ function connectedView(redraw, close) {
 }
 
 function setupView(redraw) {
-  let mode = 'webdav'
+  let mode = status?.gdrive_supported ? 'gdrive' : 'webdav'
   const msg = h('p', { class: 'field-msg' })
   const name = h('input', { type: 'text', value: status?.device_name && status.device_name !== 'This device' ? status.device_name : guessDeviceName(), maxlength: 60 })
   const url = h('input', { type: 'url', placeholder: 'https://cloud.example.com/remote.php/dav/files/you/Better Bookshelf', autocomplete: 'off' })
   const user = h('input', { type: 'text', autocomplete: 'username' })
   const pass = h('input', { type: 'password', autocomplete: 'current-password' })
   const folder = h('input', { type: 'text', readonly: true, placeholder: 'No folder chosen' })
-  const webdavFields = h('div', {},
+  const gdriveFields = h('div', { hidden: mode !== 'gdrive' },
+    h('p', { class: 'muted small' }, 'Sign in with Google in your browser. Better Bookshelf can only see the files it makes, in a hidden folder that doesn’t clutter your Drive. They count towards your Google storage.'))
+  const webdavFields = h('div', { hidden: mode !== 'webdav' },
     h('label', { class: 'field-label' }, 'Folder address (WebDAV)', url,
       h('small', {}, 'Nextcloud: Files › Settings (bottom left) › WebDAV, plus a folder name. Koofr, Synology, ownCloud and others work too. The folder is created if it doesn’t exist.')),
     h('label', { class: 'field-label' }, 'User name', user),
@@ -188,30 +192,40 @@ function setupView(redraw) {
         },
       }, 'Choose…')),
       h('small', {}, 'Sync files go in a “Better Bookshelf” folder inside it. Pick the same cloud folder on your other computers.')))
-  const tabs = status?.folder_supported && !isAndroid
+  const modes = [
+    status?.gdrive_supported && 'gdrive',
+    'webdav',
+    status?.folder_supported && !isAndroid && 'folder',
+  ].filter(Boolean)
+  const label = { gdrive: 'Google Drive', webdav: 'WebDAV server', folder: 'Cloud folder' }
+  const tabs = modes.length > 1
     ? h('div', { class: 'seg sync-tabs', role: 'group', 'aria-label': 'Where to sync' },
-      ['webdav', 'folder'].map(m => h('button', {
+      modes.map(m => h('button', {
         type: 'button',
         class: m === mode ? 'active' : null,
         onclick: e => {
           mode = m
           for (const b of e.target.parentNode.children) b.classList.toggle('active', b === e.target)
+          gdriveFields.hidden = m !== 'gdrive'
           webdavFields.hidden = m !== 'webdav'
           folderFields.hidden = m !== 'folder'
+          go.textContent = m === 'gdrive' ? 'Sign in with Google' : 'Connect'
           msg.textContent = ''
         },
-      }, m === 'webdav' ? 'WebDAV server' : 'Cloud folder')))
+      }, label[m])))
     : null
-  const go = h('button', { type: 'submit', class: 'primary' }, 'Connect')
+  const go = h('button', { type: 'submit', class: 'primary' }, mode === 'gdrive' ? 'Sign in with Google' : 'Connect')
   const form = h('form', {
     onsubmit: async e => {
       e.preventDefault()
       msg.textContent = ''
       const device = name.value.trim() || guessDeviceName()
       go.disabled = true
-      go.textContent = 'Connecting…'
+      go.textContent = mode === 'gdrive' ? 'Finish signing in in your browser…' : 'Connecting…'
       try {
-        if (mode === 'webdav') {
+        if (mode === 'gdrive') {
+          status = await api.syncConnectGdrive(device)
+        } else if (mode === 'webdav') {
           if (!url.value.trim()) throw new Error('Enter the folder address.')
           status = await api.syncConnectWebdav(url.value, user.value, pass.value, device)
         } else {
@@ -227,12 +241,12 @@ function setupView(redraw) {
         msg.textContent = String(err.message ?? err)
       } finally {
         go.disabled = false
-        go.textContent = 'Connect'
+        go.textContent = mode === 'gdrive' ? 'Sign in with Google' : 'Connect'
       }
     },
   },
   h('p', { class: 'muted' }, 'Keep your place, highlights and shelves the same on every device. Everything goes to storage you choose; nothing is sent to us.'),
-  tabs, webdavFields, folderFields,
+  tabs, gdriveFields, webdavFields, folderFields,
   h('label', { class: 'field-label' }, 'Name for this device', name),
   msg,
   h('div', { class: 'modal-actions' }, go))

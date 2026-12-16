@@ -65,6 +65,7 @@ export const api = {
   syncStatus: () => invoke('sync_status'),
   syncNow: () => invoke('sync_now'),
   syncConnectWebdav: (url, user, password, deviceName) => invoke('sync_connect_webdav', { url, user, password, deviceName }),
+  syncConnectGdrive: deviceName => invoke('sync_connect_gdrive', { deviceName }),
   syncConnectFolder: (path, deviceName) => invoke('sync_connect_folder', { path, deviceName }),
   syncDisconnect: () => invoke('sync_disconnect'),
   syncSetBooks: on => invoke('sync_set_books', { on }),
