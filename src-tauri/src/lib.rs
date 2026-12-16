@@ -1,5 +1,6 @@
 //! Tauri shell: exposes the library core to the web UI as commands.
 
+mod sync;
 mod updates;
 
 use std::path::PathBuf;
@@ -610,6 +611,7 @@ pub fn run() {
                 pending_open: Mutex::new(None),
                 sources,
             });
+            app.manage(sync::SyncState::load(app.handle()));
             #[cfg(desktop)]
             open_launch_files(app.handle());
             Ok(())
@@ -657,6 +659,14 @@ pub fn run() {
             export_text,
             lookup,
             open_reference_page,
+            sync::sync_status,
+            sync::sync_set_device_name,
+            sync::sync_connect_webdav,
+            sync::sync_connect_folder,
+            sync::sync_connect_gdrive,
+            sync::sync_disconnect,
+            sync::sync_set_books,
+            sync::sync_now,
             updates::update_check,
             updates::update_install,
         ])

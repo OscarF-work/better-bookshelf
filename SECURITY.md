@@ -19,7 +19,16 @@ Please report security issues privately through GitHub's
   on the addresses actually connected to, including redirects and cover images), and
   extensions are data only.
 
+- **Sync** stores your reading data only in the place you choose. WebDAV passwords never
+  travel over plain HTTP to the internet (`http://` only works for addresses on your
+  local network). The sync login is kept in the app's config folder, not the library
+  folder, so copying a library doesn't copy the login.
+
 ## Known limitations
+
+- The sync login (WebDAV password) is stored unencrypted in the app's config folder
+  (`sync.json`), readable only by your user account on Linux and macOS. Use an app
+  password where your service offers one. Sync files on the server are not encrypted.
 
 - Source logins and API keys are stored unencrypted in the app's data folder, protected
   only by your user account's file permissions.
