@@ -62,6 +62,15 @@ export const api = {
     if (!w) return
     await w.setFullscreen(!(await w.isFullscreen()))
   },
+  syncStatus: () => invoke('sync_status'),
+  syncNow: () => invoke('sync_now'),
+  syncConnectWebdav: (url, user, password, deviceName) => invoke('sync_connect_webdav', { url, user, password, deviceName }),
+  syncConnectFolder: (path, deviceName) => invoke('sync_connect_folder', { path, deviceName }),
+  syncDisconnect: () => invoke('sync_disconnect'),
+  syncSetDeviceName: name => invoke('sync_set_device_name', { name }),
+  onSyncStarted: cb => T.event.listen('sync-started', () => cb()),
+  onSyncDone: cb => T.event.listen('sync-done', e => cb(e.payload)),
+  onSyncError: cb => T.event.listen('sync-error', e => cb(e.payload)),
   appVersion: () => T.app.getVersion(),
   updateCheck: () => invoke('update_check'),
   updateInstall: () => invoke('update_install'),

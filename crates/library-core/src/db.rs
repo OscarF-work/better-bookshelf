@@ -91,6 +91,35 @@ CREATE INDEX idx_shelves_parent ON shelves(parent_id);
 CREATE INDEX idx_books_series ON books(series COLLATE NOCASE);
 "#;
 
+/// Cross-device sync (0.5). Shelves and annotations get IDs that are unique
+/// across devices (local integer ids differ per device); triggers fill them
+/// in so no insert path has to know. `sync_state` is the merged view of every
+/// synced value with the time it last changed; `sync_meta` holds this
+/// device's id, name and clock.
+const MIGRATION_5: &str = r#"
+ALTER TABLE shelves ADD COLUMN uid TEXT;
+ALTER TABLE annotations ADD COLUMN uid TEXT;
+UPDATE shelves SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL;
+UPDATE annotations SET uid = lower(hex(randomblob(16))) WHERE uid IS NULL;
+CREATE UNIQUE INDEX idx_shelves_uid ON shelves(uid);
+CREATE UNIQUE INDEX idx_annotations_uid ON annotations(uid);
+CREATE TRIGGER shelves_uid AFTER INSERT ON shelves WHEN NEW.uid IS NULL
+BEGIN UPDATE shelves SET uid = lower(hex(randomblob(16))) WHERE id = NEW.id; END;
+CREATE TRIGGER annotations_uid AFTER INSERT ON annotations WHEN NEW.uid IS NULL
+BEGIN UPDATE annotations SET uid = lower(hex(randomblob(16))) WHERE id = NEW.id; END;
+CREATE TABLE sync_state (
+    key      TEXT PRIMARY KEY,
+    value    TEXT,
+    deleted  INTEGER NOT NULL DEFAULT 0,
+    stamp    TEXT NOT NULL,
+    applied  INTEGER NOT NULL DEFAULT 1
+) WITHOUT ROWID;
+CREATE TABLE sync_meta (
+    key    TEXT PRIMARY KEY,
+    value  TEXT NOT NULL
+) WITHOUT ROWID;
+"#;
+
 /// Authors are stored as one text column, separated by this character.
 const SEP: char = '\u{1f}';
 
@@ -255,6 +284,7 @@ impl Library {
             (2, MIGRATION_2),
             (3, MIGRATION_3),
             (4, MIGRATION_4),
+            (5, MIGRATION_5),
         ] {
             if version < target {
                 self.conn.execute_batch(&format!(
@@ -844,7 +874,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 4);
+        assert_eq!(v, 5);
         assert!(lib.annotations(1).unwrap().is_empty());
         assert!(lib.shelves().unwrap().is_empty());
     }

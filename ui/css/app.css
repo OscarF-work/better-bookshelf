@@ -56,7 +56,7 @@ button.primary { background: var(--cloth); border-color: var(--cloth); color: va
 button.primary:hover { background: color-mix(in srgb, var(--cloth) 85%, white); }
 .icon-btn { border: none; background: transparent; padding: 7px; line-height: 0; border-radius: 7px; }
 .icon-btn:hover { background: var(--sunken); }
-select, input[type=search], input[type=text], input:not([type]), textarea {
+select, input[type=search], input[type=text], input[type=url], input[type=password], input:not([type]), textarea {
   background: var(--surface); border: 1px solid var(--rule); border-radius: 7px; padding: 7px 11px;
 }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -880,3 +880,18 @@ body.reordering, body.reordering * { cursor: grabbing !important; }
   #shelf-count { order: 3; flex-basis: 100%; }
   .series-mark svg { width: 22px; height: 22px; }
 }
+
+/* Sync dialog */
+.sync-dialog { width: min(480px, 92vw); }
+.sync-dialog .field-label { margin-bottom: 14px; }
+.sync-dialog .field-label input { margin-top: 6px; width: 100%; }
+.sync-dialog .field-label small { display: block; margin-top: 6px; }
+.sync-dialog .field-label .row { display: flex; gap: 8px; margin-top: 6px; }
+.sync-dialog .field-label .row input { margin-top: 0; flex: 1; }
+.sync-tabs { margin: 0 0 14px; }
+.sync-devices { margin: 0 0 12px; padding-left: 18px; font-size: 14px; }
+.sync-dialog .modal-actions { align-items: center; }
+.danger-link { border: none; background: none; padding: 0; color: var(--oxblood); text-decoration: underline; text-underline-offset: 2px; }
+.danger-link:hover { border: none; }
+#sync-btn.warn { color: var(--brass); }
+.sync-tabs button { line-height: 1.2; padding: 7px 12px; }

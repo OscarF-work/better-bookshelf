@@ -9,6 +9,7 @@ pub mod lookup;
 pub mod model;
 pub mod shelves;
 pub mod sources;
+pub mod sync;
 
 pub use db::Library;
 pub use error::{Error, Result};

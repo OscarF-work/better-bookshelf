@@ -36,7 +36,15 @@ It's like Calibre, with a cleaner UI. Built with a Rust core and a Tauri 2 shell
 - Hidden books stay out of All books, shelves and search until you unhide them from Hidden.
 - Ctrl/⌘+A selects everything shown, Esc clears the selection, Delete deletes it after asking.
 
-## Layout
+## Sync
+
+Keep your place, highlights, notes, bookmarks, shelves, series, finished and hidden books and edited book details the same on every device. Click **Sync** at the bottom of the sidebar and choose where to sync:
+
+- **WebDAV server**: Nextcloud, ownCloud, Koofr, Synology and others. Works on desktop and Android.
+- **Cloud folder** (desktop): any folder that Dropbox, OneDrive, iCloud Drive or Syncthing keeps in sync.
+
+There is no Better Bookshelf server: each device writes one small file to a `devices/` folder in the place you choose and reads the others'. When two devices disagree the newest change wins, per item, so highlights made on two devices are both kept. If another device moves a book back, a message offers to keep your place. Books are matched by their file's fingerprint, so add the same book file on each device. Removing a book from one device leaves it on the others.
+
 
 ```
 crates/library-core   Rust: format detection, metadata, SQLite library, import, sources

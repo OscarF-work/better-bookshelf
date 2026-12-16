@@ -343,6 +343,16 @@ function resetSearch() {
   $('#search-results').replaceChildren()
 }
 
+/** Id of the book open in the reader, if any. */
+export const currentBookId = () => view?.bookId ?? null
+
+/** Jump the open book to a location another device saved. */
+export async function goToLocation(location, fraction) {
+  const v = view
+  if (!v) return
+  try { await v.goTo(location) } catch { try { await v.goToFraction(fraction ?? 0) } catch {} }
+}
+
 /**
  * Open a book in the reader. Resolves to true when opened, false when it could
  * not be opened, and null when the load was superseded (Back, or another book).

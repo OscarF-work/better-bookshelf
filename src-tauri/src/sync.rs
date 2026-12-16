@@ -1,0 +1,277 @@
+//! Sync settings and runs. The engine lives in `library_core::sync`; this
+//! keeps the connection details (outside the library folder) and runs syncs
+//! off the UI thread, one at a time.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use library_core::sync::{
+    self as engine, Device, FolderTransport, SyncReport, Transport, WebDavTransport,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+use crate::{err, lock, AppState, CmdResult};
+
+/// Where sync files go. Saved in the app's config folder, not the library
+/// folder, so copying a library to another computer doesn't copy the login.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Connection {
+    #[default]
+    None,
+    Webdav {
+        url: String,
+        user: String,
+        password: String,
+    },
+    /// A folder another program keeps in sync (desktop only).
+    Folder { path: String },
+}
+
+#[derive(Default)]
+pub struct SyncState {
+    config: Mutex<Connection>,
+    /// Held for the whole of a run: only one sync at a time.
+    running: Mutex<()>,
+    last_error: Mutex<Option<String>>,
+    path: PathBuf,
+}
+
+impl SyncState {
+    pub fn load(app: &AppHandle) -> Self {
+        let path = app
+            .path()
+            .app_config_dir()
+            .map(|d| d.join("sync.json"))
+            .unwrap_or_else(|_| PathBuf::from("sync.json"));
+        let config = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        SyncState {
+            config: Mutex::new(config),
+            running: Mutex::new(()),
+            last_error: Mutex::new(None),
+            path,
+        }
+    }
+
+    fn save(&self, c: &Connection) -> CmdResult<()> {
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).map_err(err)?;
+        }
+        let text = serde_json::to_string_pretty(c).map_err(err)?;
+        let tmp = self.path.with_extension("json.tmp");
+        write_private(&tmp, &text).map_err(err)?;
+        std::fs::rename(&tmp, &self.path).map_err(err)?;
+        *self.config.lock().map_err(err)? = c.clone();
+        Ok(())
+    }
+
+    fn connection(&self) -> CmdResult<Connection> {
+        Ok(self.config.lock().map_err(err)?.clone())
+    }
+}
+
+/// The password is in this file: only the user may read it.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(text.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, text)
+    }
+}
+
+fn transport(c: &Connection) -> CmdResult<Option<Box<dyn Transport>>> {
+    Ok(match c {
+        Connection::None => None,
+        Connection::Webdav {
+            url,
+            user,
+            password,
+        } => Some(Box::new(
+            WebDavTransport::new(url, user, password).map_err(err)?,
+        )),
+        Connection::Folder { path } => Some(Box::new(FolderTransport::new(path))),
+    })
+}
+
+/// What the settings screen shows. Never includes the password.
+#[derive(Serialize)]
+pub struct Status {
+    kind: &'static str,
+    /// Server address or folder path.
+    target: Option<String>,
+    user: Option<String>,
+    device_name: String,
+    devices: Vec<Device>,
+    last_sync: Option<String>,
+    last_error: Option<String>,
+    running: bool,
+    /// Folder sync is offered on desktop only (Android can't keep a cloud
+    /// folder on disk).
+    folder_supported: bool,
+}
+
+fn status(app: &AppHandle) -> CmdResult<Status> {
+    let st = app.state::<SyncState>();
+    let state = app.state::<AppState>();
+    let c = st.connection()?;
+    let lib = lock(&state)?;
+    let (kind, target, user) = match &c {
+        Connection::None => ("none", None, None),
+        Connection::Webdav { url, user, .. } => ("webdav", Some(url.clone()), Some(user.clone())),
+        Connection::Folder { path } => ("folder", Some(path.clone()), None),
+    };
+    let running = st.running.try_lock().is_err();
+    let last_error = st.last_error.lock().map_err(err)?.clone();
+    Ok(Status {
+        kind,
+        target,
+        user,
+        device_name: lib.sync_device_name().map_err(err)?,
+        devices: lib.sync_devices().map_err(err)?,
+        last_sync: engine::last_sync(&lib).map_err(err)?,
+        last_error,
+        running,
+        folder_supported: cfg!(desktop),
+    })
+}
+
+#[tauri::command]
+pub fn sync_status(app: AppHandle) -> CmdResult<Status> {
+    status(&app)
+}
+
+#[tauri::command]
+pub fn sync_set_device_name(state: State<AppState>, name: String) -> CmdResult<()> {
+    lock(&state)?.set_sync_device_name(&name).map_err(err)
+}
+
+/// Check the connection works, save it and start over with a fresh sync
+/// state (a different account must not inherit the old one's knowledge).
+async fn connect(app: AppHandle, c: Connection, device_name: String) -> CmdResult<Status> {
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> CmdResult<()> {
+        let t = transport(&c)?.ok_or("nothing to connect to")?;
+        if let Connection::Webdav {
+            url,
+            user,
+            password,
+        } = &c
+        {
+            WebDavTransport::new(url, user, password)
+                .and_then(|w| w.check())
+                .map_err(err)?;
+        } else {
+            t.list(engine::DEVICES_DIR).map_err(err)?;
+        }
+        let st = app2.state::<SyncState>();
+        let state = app2.state::<AppState>();
+        {
+            let lib = lock(&state)?;
+            lib.set_sync_device_name(&device_name).map_err(err)?;
+            lib.reset_sync().map_err(err)?;
+        }
+        st.save(&c)?;
+        *st.last_error.lock().map_err(err)? = None;
+        Ok(())
+    })
+    .await
+    .map_err(err)??;
+    status(&app)
+}
+
+#[tauri::command]
+pub async fn sync_connect_webdav(
+    app: AppHandle,
+    url: String,
+    user: String,
+    password: String,
+    device_name: String,
+) -> CmdResult<Status> {
+    connect(
+        app,
+        Connection::Webdav {
+            url: url.trim().to_string(),
+            user: user.trim().to_string(),
+            password,
+        },
+        device_name,
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn sync_connect_folder(
+    app: AppHandle,
+    path: String,
+    device_name: String,
+) -> CmdResult<Status> {
+    if !cfg!(desktop) {
+        return Err("folder sync is only available on computers".into());
+    }
+    let p = PathBuf::from(&path);
+    if !p.is_dir() {
+        return Err("that folder doesn't exist".into());
+    }
+    // A sub-folder keeps our files apart from the reader's own.
+    let path = p.join("Better Bookshelf").to_string_lossy().into_owned();
+    connect(app, Connection::Folder { path }, device_name).await
+}
+
+#[tauri::command]
+pub fn sync_disconnect(app: AppHandle) -> CmdResult<Status> {
+    let st = app.state::<SyncState>();
+    st.save(&Connection::None)?;
+    *st.last_error.lock().map_err(err)? = None;
+    status(&app)
+}
+
+/// Run a sync now. Returns `None` when sync is off or a run is already going.
+/// Emits `sync-done` with the report (or `sync-error`) either way, so any
+/// part of the UI can react.
+#[tauri::command]
+pub async fn sync_now(app: AppHandle) -> CmdResult<Option<SyncReport>> {
+    tauri::async_runtime::spawn_blocking(move || run(&app))
+        .await
+        .map_err(err)?
+}
+
+fn run(app: &AppHandle) -> CmdResult<Option<SyncReport>> {
+    let st = app.state::<SyncState>();
+    let Ok(_guard) = st.running.try_lock() else {
+        return Ok(None);
+    };
+    let Some(t) = transport(&st.connection()?)? else {
+        return Ok(None);
+    };
+    let _ = app.emit("sync-started", ());
+    let state = app.state::<AppState>();
+    match engine::sync(&state.library, t.as_ref()) {
+        Ok(report) => {
+            *st.last_error.lock().map_err(err)? = None;
+            let _ = app.emit("sync-done", &report);
+            Ok(Some(report))
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            tracing::warn!("sync failed: {msg}");
+            *st.last_error.lock().map_err(err)? = Some(msg.clone());
+            let _ = app.emit("sync-error", &msg);
+            Err(msg)
+        }
+    }
+}
