@@ -221,7 +221,7 @@ function setupView(redraw) {
       msg.textContent = ''
       const device = name.value.trim() || guessDeviceName()
       go.disabled = true
-      go.textContent = mode === 'gdrive' ? 'Finish signing in in your browser…' : 'Connecting…'
+      go.textContent = mode === 'gdrive' ? 'Sign in in your browser, then come back here…' : 'Connecting…'
       try {
         if (mode === 'gdrive') {
           status = await api.syncConnectGdrive(device)
