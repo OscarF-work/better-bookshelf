@@ -55,6 +55,24 @@ jobs:
           if gh release view "v$VERSION" --json isDraft --jq .isDraft 2>/dev/null | grep -qx false; then
             echo "::error::v$VERSION is already published. Bump the version in tauri.conf.json first."; exit 1
           fi
+      # Fail in a minute, not after the long builds, when a setting the
+      # release needs is missing. Only checks that each one is set.
+      - name: Check the release settings are set
+        env:
+          BB_GOOGLE_CLIENT_ID: ${{ vars.BB_GOOGLE_CLIENT_ID }}
+          BB_GOOGLE_CLIENT_SECRET: ${{ secrets.BB_GOOGLE_CLIENT_SECRET }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          missing=""
+          for name in BB_GOOGLE_CLIENT_ID BB_GOOGLE_CLIENT_SECRET ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository settings:$missing (BB_GOOGLE_CLIENT_ID is an Actions variable; the rest are Actions secrets)."
+            exit 1
+          fi
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
