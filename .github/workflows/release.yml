@@ -179,15 +179,21 @@ jobs:
         run: |
           umask 077
           KS="$RUNNER_TEMP/release.jks"
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$KS"
-          else
-            echo "::warning::ANDROID_KEYSTORE_BASE64 secret not set; signing with a throwaway key. Installed copies can't be updated in place by later builds."
-            KEYSTORE_PASSWORD=$(openssl rand -hex 16)
-            KEY_ALIAS=library
-            keytool -genkeypair -v -keystore "$KS" -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 \
-              -validity 10000 -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD" \
-              -dname "CN=Library, O=Library, C=US"
+          # Android only installs an update over the existing app when both are
+          # signed with the same key, so every release must use this one key.
+          # A missing or different key fails the build instead of shipping an
+          # APK that phones refuse with "App not installed".
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ]; then
+            echo "::error::Set the ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_ALIAS repository secrets (see README, Android signing)."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > "$KS"
+          EXPECTED=$(tr -d ' \r\n' < src-tauri/android-signing-cert.sha256)
+          ACTUAL=$(keytool -list -v -keystore "$KS" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" |
+            sed -n 's/^[[:space:]]*SHA256: //p' | head -1 | tr -d ' \r\n')
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::The signing key's certificate ($ACTUAL) isn't the release key in src-tauri/android-signing-cert.sha256 ($EXPECTED)."
+            exit 1
           fi
           {
             echo "storeFile=$KS"

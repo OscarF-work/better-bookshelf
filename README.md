@@ -115,9 +115,12 @@ files with its own build and pins the draft to that commit, and stops if the rel
 Bump the version before building the next release. While a build is running, leave its draft and tag
 alone: the script re-checks before every change, but publishing by hand mid-run can still race it.
 
-Android signing: add repository secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and
-`ANDROID_KEY_ALIAS`. Without them the APK is signed with a throwaway key, so each new build has to be
-uninstalled before installing the next.
+Android signing: add repository secrets `ANDROID_KEYSTORE_BASE64` (the keystore file, base64 encoded),
+`ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS`. Android only installs a new APK over the installed app
+when both are signed with the same key, so every release must use that one keystore: keep a backup of it,
+because losing it means every phone has to uninstall the app to get the next version. The build stops if the
+secrets are missing, or if the key's certificate doesn't match the SHA-256 fingerprint in
+`src-tauri/android-signing-cert.sha256`. Releases up to 0.5.0 were each signed with a different throwaway key.
 
 ### In-app updates
 
