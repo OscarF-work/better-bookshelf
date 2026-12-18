@@ -164,6 +164,7 @@ impl SignIn {
 
     /// Wait (up to `timeout`) for the browser to come back, then trade the
     /// code for a refresh token.
+    #[allow(clippy::result_large_err)] // the token request closure returns ureq's error
     pub fn finish(self, timeout: Duration) -> Result<String> {
         let code = wait_for_code(&self.listener, &self.state, timeout)?;
         let body = format!(
@@ -174,17 +175,48 @@ impl SignIn {
             enc(&self.redirect),
             enc(&self.verifier)
         );
+        // On Android the browser is in front when Google redirects back, so
+        // the app is in the background and the system cuts its network off:
+        // lookups fail with "No address associated with hostname" until the
+        // reader switches back. Keep trying until then (well inside the
+        // code's ten-minute life). A failed lookup or connect sent nothing,
+        // so the one-use code is still good.
+        let agent = agent();
         let v = json(
-            agent()
-                .post(TOKEN_URL)
-                .set("Content-Type", "application/x-www-form-urlencoded")
-                .send_string(&body)
-                .map_err(net_err)?,
+            until_online(Instant::now() + Duration::from_secs(9 * 60), || {
+                agent
+                    .post(TOKEN_URL)
+                    .set("Content-Type", "application/x-www-form-urlencoded")
+                    .send_string(&body)
+            })
+            .map_err(net_err)?,
         )?;
         v.get("refresh_token")
             .and_then(Value::as_str)
             .map(String::from)
             .ok_or_else(|| Error::Network("Google didn't grant offline access; try again".into()))
+    }
+}
+
+/// Run `send` until it gets past the lookup and connect, or `deadline`
+/// passes. Only retries errors that mean the request never left the device.
+#[allow(clippy::result_large_err)] // ureq's own error, passed through
+fn until_online<T>(
+    deadline: Instant,
+    mut send: impl FnMut() -> std::result::Result<T, ureq::Error>,
+) -> std::result::Result<T, ureq::Error> {
+    loop {
+        match send() {
+            Err(ureq::Error::Transport(t))
+                if matches!(
+                    t.kind(),
+                    ureq::ErrorKind::Dns | ureq::ErrorKind::ConnectionFailed
+                ) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            r => return r,
+        }
     }
 }
 
@@ -225,7 +257,7 @@ pub fn wait_for_code(listener: &TcpListener, state: &str, timeout: Duration) -> 
         let (ok, page) = match (params.get("code"), params.get("error")) {
             (Some(_), _) => (
                 true,
-                "Signed in. You can close this tab and go back to Better Bookshelf.",
+                "Signed in. Go back to Better Bookshelf to finish connecting.",
             ),
             _ => (false, "Sign-in was cancelled. You can close this tab."),
         };
@@ -453,6 +485,7 @@ impl Transport for GDriveTransport {
 }
 
 #[cfg(test)]
+#[allow(clippy::result_large_err)]
 mod tests {
     use super::*;
 
@@ -491,5 +524,45 @@ mod tests {
         let code = wait_for_code(&l, "st8", Duration::from_secs(10)).unwrap();
         assert_eq!(code, "4/good");
         assert!(h.join().unwrap().contains("Signed in"));
+    }
+
+    #[test]
+    fn token_exchange_waits_for_the_network_to_come_back() {
+        // A port nobody listens on yet, like a host that doesn't resolve
+        // while the app is in the background.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(2500));
+            let l = TcpListener::bind(("127.0.0.1", port)).unwrap();
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).unwrap();
+            s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{\"refresh_token\":\"rt-1\"}",
+            )
+            .unwrap();
+        });
+        let url = format!("http://127.0.0.1:{port}/token");
+        let a = agent();
+        let mut tries = 0;
+        let resp = until_online(Instant::now() + Duration::from_secs(30), || {
+            tries += 1;
+            a.post(&url).send_string("code=x")
+        })
+        .unwrap();
+        assert!(tries > 1);
+        assert_eq!(json(resp).unwrap()["refresh_token"], "rt-1");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn token_exchange_gives_up_after_the_deadline() {
+        let a = agent();
+        let r = until_online(Instant::now(), || a.get("http://127.0.0.1:1/").call());
+        assert!(matches!(r, Err(ureq::Error::Transport(_))));
     }
 }
