@@ -19,7 +19,16 @@ It's like Calibre, with a cleaner UI. Built with a Rust core and a Tauri 2 shell
 
 The app opens on Home, a calm dashboard rather than every book at once: the book you're reading, large, with Continue; up to three others you've started; a row of recently added books; and your shelves. With nothing started yet, it suggests the newest book you haven't opened. Search from Home to look through your whole library, and use All books in the sidebar for the full grid with sorting, layouts and selection. Right-click or long-press a book on Home for its options.
 
-Every dialog, phone sheet and reader panel has an × in its corner to close it, as well as Esc or a click outside.
+Every dialog, phone sheet and reader panel has an × in its corner to close it, as well as Esc or a click outside. On a phone the sidebar closes with its ×, a tap on the page beside it or a swipe to the left.
+
+## Settings
+
+Open **Settings** at the bottom of the sidebar (or press Ctrl/⌘+,). It slides in from the right:
+
+- **Bookshelf theme**: colours for Home, your shelves, the sidebar and dialogs. Match system (Bookcloth by day, Night library by night), Bookcloth, Oxford, Leather, Parchment, Slate, Night library, Lamplight, Midnight and Black. Themes change colours only; the layout stays the same. The reader keeps its own themes under Aa.
+- **Title font** for book titles, shelf names and headings: Literata, Georgia, Atkinson Hyperlegible, Hanken Grotesk or the system font.
+- **Interface font** for everything else: Hanken Grotesk, Atkinson Hyperlegible or the system font.
+- Shortcuts to Sync and Check for updates.
 
 ## Reading
 

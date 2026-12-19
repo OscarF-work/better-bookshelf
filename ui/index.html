@@ -10,7 +10,10 @@
   <!-- Library view -->
   <div id="library-view" class="view">
     <aside id="sidebar">
-      <div class="brand">Better<br />Bookshelf</div>
+      <div class="brand-row">
+        <div class="brand">Better<br />Bookshelf</div>
+        <button id="sidebar-close" class="icon-btn only-narrow" aria-label="Close sidebar" title="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
+      </div>
       <nav id="shelves">
         <button class="shelf active" data-shelf="home">Home</button>
         <button class="shelf" data-shelf="all">All books</button>
@@ -31,11 +34,13 @@
       <h2 class="sidebar-section">Find books</h2>
       <nav id="source-shelves"></nav>
       <div id="app-about">
+        <button id="settings-btn" class="settings-link" title="Settings (Ctrl+,)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h8M15 6h2M3 14h2M9 14h8M13 4v4M7 12v4"/></svg><span>Settings</span></button>
         <button id="sync-btn" class="link-btn">Sync: off</button>
         <span id="app-version"></span>
         <button id="check-updates" class="link-btn">Check for updates</button>
       </div>
     </aside>
+    <div id="sidebar-scrim" aria-hidden="true"></div>
 
     <main id="library-main">
       <header id="main-toolbar" class="toolbar">
