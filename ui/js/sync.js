@@ -5,6 +5,7 @@
 import { api, isAndroid } from './api.js'
 import { $, h, toast, pct } from './util.js'
 import { currentBookId, goToLocation } from './reader.js'
+import { closeButton } from './menu.js'
 
 const EVERY = 5 * 60 * 1000
 const MIN_GAP = 45 * 1000
@@ -94,7 +95,7 @@ function openDialog() {
   const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close() } }
   const body = h('div', {})
   const dlg = h('div', { class: 'modal lib-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Sync' },
-    h('div', { class: 'modal-card sync-dialog' }, h('h3', {}, 'Sync between devices'), body))
+    h('div', { class: 'modal-card sync-dialog' }, closeButton(close), h('h3', {}, 'Sync between devices'), body))
   dlg.addEventListener('pointerdown', e => { if (e.target === dlg) close() })
   document.addEventListener('keydown', onKey, true)
   document.body.append(dlg)

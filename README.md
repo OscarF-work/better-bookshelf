@@ -15,6 +15,12 @@ It's like Calibre, with a cleaner UI. Built with a Rust core and a Tauri 2 shell
 | TXT | file name as title | ✓ (wrapped as FB2) |
 | CBR | stored only | not yet (RAR) |
 
+## Home
+
+The app opens on Home, a calm dashboard rather than every book at once: the book you're reading, large, with Continue; up to three others you've started; a row of recently added books; and your shelves. With nothing started yet, it suggests the newest book you haven't opened. Search from Home to look through your whole library, and use All books in the sidebar for the full grid with sorting, layouts and selection. Right-click or long-press a book on Home for its options.
+
+Every dialog, phone sheet and reader panel has an × in its corner to close it, as well as Esc or a click outside.
+
 ## Reading
 
 - Themes: Paper, Sepia, Vellum, Library green, Dark, Lamplight, Black and your own colours, with an option to follow the system's light and dark mode.

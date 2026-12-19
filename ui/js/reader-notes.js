@@ -25,6 +25,7 @@ export function initNotes(c) {
   ctx = c
   $('#notes-export').onclick = exportNotes
   $('#note-cancel').onclick = closeNoteEditor
+  $('#note-close').onclick = closeNoteEditor
   $('#note-save').onclick = saveNote
   $('#note-text').addEventListener('keydown', e => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) saveNote()
