@@ -37,6 +37,7 @@ function applySettings() {
   root.dataset.theme = t.key
   root.style.setProperty('--r-bg', t.bg)
   root.style.setProperty('--r-fg', t.fg)
+  root.style.colorScheme = t.dark ? 'dark' : 'light'
   root.classList.toggle('scrolled', settings.scrolled)
   prefs.set('reader', settings)
   const css = bookCSS(settings, t)
@@ -241,13 +242,20 @@ function toggleImmersive(force) {
 }
 
 function onKey(e) {
-  if ($('#reader-view').hidden || e.target.matches('input, textarea, select')) return
+  if ($('#reader-view').hidden) return
+  // Typing in a field or moving a slider keeps its keys, but Esc still closes
+  // the popup or panel the control is in.
+  if (e.target.matches('input, textarea, select') && e.key !== 'Escape') return
+  if (e.key === 'Escape' && e.target.matches('input, textarea, select')) e.target.blur()
   handleKey(e.key, e)
 }
 
 function handleKey(k, e) {
   const mod = e?.ctrlKey || e?.metaKey
-  if (notes.noteEditorOpen()) return
+  if (notes.noteEditorOpen()) {
+    if (k === 'Escape') { e?.preventDefault?.(); notes.closeNoteEditor() }
+    return
+  }
   if (k === 'Escape') {
     if (!$('#help-dialog').hidden) toggleHelp()
     else if (!$('#sel-pop').hidden) notes.hidePop()

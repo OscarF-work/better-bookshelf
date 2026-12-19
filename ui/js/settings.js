@@ -49,6 +49,8 @@ export const THEMES = [
     id: 'night', name: 'Night library', note: 'The dark green of Bookcloth', dark: true,
     c: { paper: '#131715', surface: '#1a1f1c', sunken: '#222824', ink: '#e4e8e5', graphite: '#98a39d', rule: '#2b322e',
       cloth: '#0f251e', 'cloth-ink': '#dfe9e3', 'cloth-dim': '#7f998d', brass: '#c9a063', 'brass-ink': '#e2c08c', 'brass-soft': '#33291b', oxblood: '#e08a84' },
+    // The cloth is nearly as dark as the page, so filled buttons use brass.
+    accent: { accent: '#c9a063', 'accent-ink': '#140f08' },
   },
   {
     id: 'lamplight', name: 'Lamplight', note: 'Warm and dim, for reading at night', dark: true,
@@ -117,7 +119,10 @@ function save(patch) {
   look = { ...look, ...patch }
   prefs.set('appearance', look)
   applyAppearance()
+  // Re-rendering replaces every button; keep keyboard focus on the same one.
+  const focused = panel?.contains(document.activeElement) ? document.activeElement.dataset.key : null
   render()
+  if (focused) $(`[data-key="${focused}"]`, panel)?.focus({ preventScroll: true })
 }
 
 /* ---------- The panel ---------- */
@@ -125,7 +130,8 @@ function save(patch) {
 let panel = null
 let restoreFocus = null
 
-export const settingsOpen = () => !!panel && !panel.hidden
+// Open means shown and not sliding out (hidden is only set once the slide ends).
+export const settingsOpen = () => !!panel && !panel.hidden && (panel.classList.contains('in') || panel.classList.contains('opening'))
 
 function themeCard(t) {
   const swatch = t.c
@@ -136,7 +142,7 @@ function themeCard(t) {
       ...[THEMES[0], THEMES.find(x => x.id === 'night')].map(x => h('span', { class: 'tp-half', style: { '--p': x.c.paper, '--s': x.c.surface, '--c': x.c.cloth, '--ci': x.c['cloth-dim'], '--g': x.c.rule, '--b': x.c.brass } },
         h('span', { class: 'tp-cloth' }, h('i'), h('i')), h('span', { class: 'tp-paper' }, h('span', { class: 'tp-book' }, h('b')), h('span', { class: 'tp-book' })))))
   const on = look.theme === t.id
-  return h('button', { type: 'button', class: `theme-card${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), onclick: () => save({ theme: t.id }) },
+  return h('button', { type: 'button', class: `theme-card${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), 'data-key': `theme-${t.id}`, onclick: () => save({ theme: t.id }) },
     swatch,
     h('span', { class: 'tc-name' }, t.name),
     h('span', { class: 'tc-note' }, t.note))
@@ -145,7 +151,7 @@ function themeCard(t) {
 function fontList(list, key, sample) {
   return h('div', { class: `font-list ${key}`, role: 'radiogroup' }, list.map(f => {
     const on = look[key] === f.id
-    return h('button', { type: 'button', class: `font-opt${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), onclick: () => save({ [key]: f.id }) },
+    return h('button', { type: 'button', class: `font-opt${on ? ' on' : ''}`, role: 'radio', 'aria-checked': String(on), 'data-key': `${key}-${f.id}`, onclick: () => save({ [key]: f.id }) },
       h('span', { class: 'fo-sample', style: { fontFamily: f.stack } }, sample),
       h('span', { class: 'fo-name' }, f.name),
       h('span', { class: 'fo-check' }, on ? icon('check') : null))
@@ -188,38 +194,55 @@ function render() {
 }
 
 function onKey(e) {
-  if (e.key === 'Escape' && settingsOpen()) {
+  if (!settingsOpen() || document.querySelector('.lib-modal')) return
+  if (e.key === 'Escape') {
     e.preventDefault()
-    e.stopPropagation()
+    e.stopImmediatePropagation()
     close()
+  } else if (e.key === 'Tab') {
+    // Keep Tab inside the panel while it's open.
+    const items = [...panel.querySelectorAll('button:not([disabled]), [href], input, select, textarea')]
+      .filter(el => el.offsetParent !== null)
+    if (!items.length) return
+    const first = items[0], last = items[items.length - 1]
+    if (!panel.contains(document.activeElement)) { e.preventDefault(); first.focus() }
+    else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus() }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus() }
   }
 }
 
 export function openSettings() {
+  if (document.querySelector('.lib-modal')) return
   closeMenu()
   $('#sidebar').classList.remove('open')
   restoreFocus = document.activeElement
   render()
   panel.hidden = false
   $('#settings-scrim').hidden = false
-  // Let the hidden → shown change land before sliding in.
-  requestAnimationFrame(() => requestAnimationFrame(() => panel.classList.add('in')))
+  // Let the hidden → shown change land before sliding in. Mark it open now so
+  // a second press of the shortcut closes it rather than opening it again.
+  panel.classList.add('opening')
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (!panel.classList.contains('opening')) return
+    panel.classList.remove('opening')
+    panel.classList.add('in')
+  }))
   document.addEventListener('keydown', onKey, true)
   $('.close-x', panel).focus({ preventScroll: true })
 }
 
 export function close() {
   if (!settingsOpen()) return
-  panel.classList.remove('in')
+  panel.classList.remove('in', 'opening')
   $('#settings-scrim').hidden = true
   document.removeEventListener('keydown', onKey, true)
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches
-  setTimeout(() => { if (!panel.classList.contains('in')) panel.hidden = true }, reduce ? 0 : 200)
+  setTimeout(() => { if (!settingsOpen()) panel.hidden = true }, reduce ? 0 : 200)
   if (restoreFocus?.isConnected) restoreFocus.focus?.({ preventScroll: true })
 }
 
 export function initSettings() {
-  panel = h('aside', { id: 'settings', 'aria-label': 'Settings', role: 'dialog', hidden: true },
+  panel = h('aside', { id: 'settings', 'aria-label': 'Settings', role: 'dialog', 'aria-modal': 'true', hidden: true },
     h('header', { class: 'settings-head' },
       h('h2', {}, 'Settings'),
       closeButton(close, 'close-x')),
@@ -228,7 +251,7 @@ export function initSettings() {
   document.body.append(scrim, panel)
   $('#settings-btn').onclick = openSettings
   document.addEventListener('keydown', e => {
-    if ((e.ctrlKey || e.metaKey) && e.key === ',' && !$('#library-view').hidden) {
+    if ((e.ctrlKey || e.metaKey) && e.key === ',' && !$('#library-view').hidden && !document.querySelector('.lib-modal')) {
       e.preventDefault()
       settingsOpen() ? close() : openSettings()
     }

@@ -91,8 +91,9 @@ function onDone(report) {
 // ---------- Settings dialog ----------
 
 function openDialog() {
+  $('#sidebar')?.classList.remove('open')
   const close = () => { dlg.remove(); document.removeEventListener('keydown', onKey, true) }
-  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close() } }
+  const onKey = e => { if (e.key === 'Escape') { e.stopImmediatePropagation(); close() } }
   const body = h('div', {})
   const dlg = h('div', { class: 'modal lib-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Sync' },
     h('div', { class: 'modal-card sync-dialog' }, closeButton(close), h('h3', {}, 'Sync between devices'), body))

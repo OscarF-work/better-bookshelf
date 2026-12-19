@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "library-app"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "library-core",
  "semver",
@@ -2148,7 +2148,7 @@ dependencies = [
 
 [[package]]
 name = "library-core"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "base64 0.22.1",
  "encoding_rs",
