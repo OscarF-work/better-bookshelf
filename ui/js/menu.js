@@ -25,7 +25,7 @@ export function popover(content, { at, title, className = '', onClose } = {}) {
   const sheet = narrow()
   const layer = h('div', { class: `menu-layer${sheet ? ' sheet' : ''}` })
   const el = h('div', { class: `menu ${className}`, role: 'menu' },
-    sheet && title ? h('div', { class: 'menu-title' }, title) : null,
+    sheet && title ? h('div', { class: 'menu-title' }, h('span', {}, title), closeButton(() => close())) : null,
     content)
   layer.append(el)
   document.body.append(layer)
@@ -175,6 +175,11 @@ export function icon(name) {
   return svg
 }
 
+/** The round "x" in the top corner of a dialog or sheet. */
+export function closeButton(onclick, cls = 'modal-close') {
+  return h('button', { type: 'button', class: `icon-btn ${cls}`, 'aria-label': 'Close', title: 'Close', onclick }, icon('close'))
+}
+
 /** Ask for a line of text in an in-app dialog. Resolves to the text or null. */
 export function promptText({ title, label, value = '', placeholder = '', ok = 'Save', validate }) {
   closeMenu()
@@ -196,6 +201,7 @@ export function promptText({ title, label, value = '', placeholder = '', ok = 'S
     const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); done(null) } }
     const dlg = h('div', { class: 'modal lib-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('form', { class: 'modal-card', onsubmit: e => { e.preventDefault(); submit() } },
+        closeButton(() => done(null)),
         h('h3', {}, title),
         label ? h('label', { class: 'field-label' }, label) : null,
         input, msg,

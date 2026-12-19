@@ -12,7 +12,8 @@
     <aside id="sidebar">
       <div class="brand">Better<br />Bookshelf</div>
       <nav id="shelves">
-        <button class="shelf active" data-shelf="all">All books</button>
+        <button class="shelf active" data-shelf="home">Home</button>
+        <button class="shelf" data-shelf="all">All books</button>
         <button class="shelf" data-shelf="reading">Continue reading</button>
         <button class="shelf" data-shelf="series" hidden><span>Series</span><span class="count"></span></button>
         <button class="shelf" data-shelf="finished" data-drop="finished" hidden><span>Finished</span><span class="count"></span></button>
@@ -73,10 +74,7 @@
           <span id="shelf-actions"></span>
         </div>
         <p id="shelf-note" class="shelf-note" hidden>Hidden books stay out of All books, your shelves and search. Select some and choose Unhide to bring them back.</p>
-        <section id="continue" hidden>
-          <h2>Pick up where you left off</h2>
-          <div class="strip"></div>
-        </section>
+        <section id="home" aria-label="Home" hidden></section>
         <section id="books" class="grid"></section>
       <div id="empty" hidden>
         <h2>Your shelves are empty</h2>
@@ -88,7 +86,7 @@
     </main>
 
     <aside id="details" hidden>
-      <button id="details-close" class="icon-btn" aria-label="Close">✕</button>
+      <button id="details-close" class="icon-btn close-x" aria-label="Close" title="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
       <div id="details-body"></div>
     </aside>
   </div>
@@ -115,7 +113,7 @@
       <button id="back-chip" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8 5 4 9l4 4"/><path d="M4.5 9H12a4 4 0 0 1 0 8h-1"/></svg> <span>Back</span></button>
       <div id="sel-pop" class="pop" role="toolbar" aria-label="Selection" hidden></div>
       <div id="footnote-pop" class="pop" role="dialog" aria-label="Footnote" hidden>
-        <div class="fn-head"><span id="fn-type">Note</span><button id="fn-go" class="link">Go to note</button><button id="fn-close" class="icon-btn" aria-label="Close">✕</button></div>
+        <div class="fn-head"><span id="fn-type">Note</span><button id="fn-go" class="link">Go to note</button><button id="fn-close" class="icon-btn close-x" aria-label="Close" title="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>
         <div id="fn-body"></div>
       </div>
       <div id="tts-bar" class="pop" role="toolbar" aria-label="Read aloud" hidden>
@@ -130,7 +128,7 @@
           <option value="0">No timer</option><option value="15">Stop in 15 min</option><option value="30">Stop in 30 min</option>
           <option value="60">Stop in 1 hour</option><option value="chapter">Stop at end of chapter</option>
         </select>
-        <button id="tts-stop" class="icon-btn" aria-label="Stop reading aloud">✕</button>
+        <button id="tts-stop" class="icon-btn" aria-label="Stop reading aloud" title="Stop reading aloud"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
       </div>
     </div>
 
@@ -144,7 +142,7 @@
     </footer>
 
     <aside id="toc-panel" class="panel left" hidden>
-      <h3>Contents</h3>
+      <div class="panel-head"><h3>Contents</h3><button class="icon-btn close-x" data-close-panel aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>
       <nav id="toc"></nav>
     </aside>
 
@@ -152,22 +150,24 @@
       <div class="panel-head">
         <h3>Highlights and bookmarks</h3>
         <button id="notes-export" class="small-btn">Export</button>
+        <button class="icon-btn close-x" data-close-panel aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
       </div>
       <div id="notes-list"></div>
     </aside>
 
     <aside id="search-panel" class="panel right" hidden>
+      <div class="panel-head"><h3>Search</h3><button class="icon-btn close-x" data-close-panel aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>
       <input id="reader-search" type="search" placeholder="Search in book" />
       <div id="search-results"></div>
     </aside>
 
     <aside id="lookup-panel" class="panel right" hidden>
-      <div class="panel-head"><h3 id="lookup-word">Look up</h3></div>
+      <div class="panel-head"><h3 id="lookup-word">Look up</h3><button class="icon-btn close-x" data-close-panel aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>
       <div id="lookup-body"></div>
     </aside>
 
     <aside id="settings-panel" class="panel right" hidden>
-      <h3>Appearance</h3>
+      <div class="panel-head"><h3>Appearance</h3><button class="icon-btn close-x" data-close-panel aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button></div>
       <div class="set-label">Theme</div>
       <div id="theme-grid" role="radiogroup" aria-label="Theme"></div>
       <div id="custom-colors" hidden>
@@ -214,6 +214,7 @@
 
     <div id="note-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="note-title" hidden>
       <div class="modal-card">
+        <button id="note-close" class="icon-btn modal-close" aria-label="Close" title="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
         <h3 id="note-title">Note</h3>
         <blockquote id="note-quote"></blockquote>
         <textarea id="note-text" rows="5" placeholder="Write a note"></textarea>
@@ -226,6 +227,7 @@
 
     <div id="help-dialog" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
       <div class="modal-card">
+        <button id="help-x" class="icon-btn modal-close" aria-label="Close" title="Close"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
         <h3 id="help-title">Keyboard shortcuts</h3>
         <dl class="keys">
           <dt><kbd>←</kbd> <kbd>→</kbd> <kbd>Space</kbd></dt><dd>Turn the page</dd>

@@ -149,6 +149,8 @@ export function initReader({ close }) {
   $('#zone-prev').onclick = () => view?.goLeft()
   $('#zone-next').onclick = () => view?.goRight()
   $('#reader-toc-btn').onclick = () => togglePanel('#toc-panel')
+  for (const b of document.querySelectorAll('[data-close-panel]')) b.onclick = () => togglePanel(null)
+  $('#help-x').onclick = () => toggleHelp()
   $('#reader-notes-btn').onclick = () => togglePanel('#notes-panel')
   $('#reader-bookmark-btn').onclick = () => notes.toggleBookmark()
   $('#reader-settings-btn').onclick = () => togglePanel('#settings-panel')

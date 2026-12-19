@@ -1,6 +1,6 @@
 import { api, isAndroid, isMobile } from './api.js'
 import { $, $$, h, toast, debounce, coverColor, pct, prefs } from './util.js'
-import { menu, popover, closeMenu, menuOpen, icon, promptText, onLongPress, lastPointer } from './menu.js'
+import { menu, popover, closeMenu, menuOpen, icon, promptText, onLongPress, lastPointer, closeButton } from './menu.js'
 
 const FORMAT_LABELS = {
   epub: 'EPUB', pdf: 'PDF', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', fbz: 'FB2 (zip)',
@@ -14,7 +14,7 @@ const SHELF_COLORS = [
 ]
 
 const state = {
-  shelf: 'all', // 'all' | 'reading' | 'series' | 'finished' | 'hidden' | 'shelf:3' | 'format:epub' | 'tag:x'
+  shelf: 'home', // 'home' | 'all' | 'reading' | 'series' | 'finished' | 'hidden' | 'shelf:3' | 'format:epub' | 'tag:x'
   series: null, // key of the series opened inside the current view, or null
   groupSeries: prefs.get('groupSeries', true),
   collapsed: new Set(prefs.get('collapsedShelves', [])), // shelf ids whose sub-shelves are folded away
@@ -76,6 +76,8 @@ const pathLabel = id => shelfPath(id).map(s => s.name).join(' › ')
 /** Book ids in the order the grid shows them (stacks expanded). */
 const displayIds = () => state.items.flatMap(i => i.book ? [i.book.id] : i.books ? i.books.map(b => b.id) : [])
 const editing = e => e.target.closest?.('input, textarea, select, [contenteditable]')
+/** The dashboard is showing (Home, not searching or choosing books). */
+const onHome = () => state.shelf === 'home' && !state.search && state.pickFor == null && state.series == null
 
 export async function initLibrary({ openBook }) {
   onOpenBook = openBook
@@ -793,6 +795,7 @@ function placeholder(book) {
 }
 
 function shelfName() {
+  if (state.shelf === 'home') return 'Home'
   if (state.shelf === 'reading') return 'Continue reading'
   if (state.shelf === 'series') return 'Series'
   if (state.shelf === 'finished') return 'Finished'
@@ -803,26 +806,136 @@ function shelfName() {
   return 'All books'
 }
 
-function renderContinue() {
-  const sec = $('#continue')
-  const reading = state.shelf === 'all' && !state.search && !state.pickFor && state.series == null
-    ? state.books
-      .filter(b => b.last_opened_at && !b.finished_at && (b.progress?.fraction ?? 0) > 0 && b.progress.fraction < 0.995)
-      .sort((a, b) => b.last_opened_at.localeCompare(a.last_opened_at))
-      .slice(0, 3)
-    : []
-  sec.hidden = !reading.length
-  sec.querySelector('.strip').replaceChildren(...reading.map(book => h('button', {
-    class: 'resume',
-    onclick: () => openFresh(book),
-  },
-  coverEl(book),
-  h('div', { class: 'resume-meta' },
-    h('div', { class: 'title' }, book.title),
-    h('div', { class: 'author' }, book.authors.join(', ') || 'Unknown author'),
-    h('div', { class: 'bar', role: 'progressbar', 'aria-valuenow': Math.round(book.progress.fraction * 100), 'aria-valuemin': 0, 'aria-valuemax': 100 },
-      h('i', { style: { width: pct(book.progress.fraction) } })),
-    h('div', { class: 'pct-label' }, `${pct(book.progress.fraction)} read`)))))
+/* ---------- Home: a calm dashboard instead of every book at once ---------- */
+
+const inProgress = b => !b.finished_at && (b.progress?.fraction ?? 0) > 0 && b.progress.fraction < 0.995
+
+function greeting(now = new Date()) {
+  const hr = now.getHours()
+  return hr < 5 ? 'Good evening' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening'
+}
+
+/** "today", "yesterday", "3 days ago", "in March". */
+function whenLabel(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  const days = Math.floor((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5)
+  if (days <= 0) return 'today'
+  if (days === 1) return 'yesterday'
+  if (days < 7) return `${days} days ago`
+  if (days < 28) return `${Math.round(days / 7)} week${days < 11 ? '' : 's'} ago`
+  return `in ${d.toLocaleDateString(undefined, { month: 'long', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}) })}`
+}
+
+function progressBar(f, cls = 'home-bar') {
+  return h('div', { class: cls, role: 'progressbar', 'aria-valuenow': Math.round(f * 100), 'aria-valuemin': 0, 'aria-valuemax': 100 },
+    h('i', { style: { width: pct(f) } }))
+}
+
+/** Right-click or long-press a book on Home for its menu. */
+function homeBookEvents(el, book) {
+  el.addEventListener('contextmenu', e => {
+    e.preventDefault()
+    bookMenu([book.id], { at: e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : el })
+  })
+  onLongPress(el, () => bookMenu([book.id], { at: el }))
+  return el
+}
+
+function homeSection(title, link, ...body) {
+  return h('section', { class: 'home-section' },
+    h('div', { class: 'home-section-head' },
+      h('h2', {}, title),
+      link ? h('button', { class: 'home-link', onclick: link.run }, link.label, icon('move')) : null),
+    ...body)
+}
+
+function renderHome(show) {
+  const el = $('#home')
+  el.hidden = !show
+  if (!show) return el.replaceChildren()
+  const books = state.books
+  const reading = books.filter(b => inProgress(b) && b.last_opened_at)
+    .sort((a, b) => b.last_opened_at.localeCompare(a.last_opened_at))
+  const finished = books.filter(b => b.finished_at).length
+  const unread = books.filter(b => !b.finished_at && !(b.progress?.fraction > 0))
+    .sort((a, b) => b.added_at.localeCompare(a.added_at))
+  const now = new Date()
+
+  // Greeting and a single quiet line of numbers.
+  const hello = h('header', { class: 'home-hello' },
+    h('p', { class: 'home-date' }, now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })),
+    h('h1', {}, greeting(now)),
+    h('p', { class: 'home-stats' }, [
+      plural(books.length),
+      reading.length ? `${reading.length} in progress` : null,
+      finished ? `${finished} finished` : null,
+    ].filter(Boolean).join(' · ')))
+
+  // The book you're reading, large; others you've started beside it.
+  const lead = reading[0] ?? unread[0] ?? null
+  let now_ = null
+  if (lead) {
+    const started = inProgress(lead)
+    const f = lead.progress?.fraction ?? 0
+    const others = reading.slice(started ? 1 : 0, (started ? 1 : 0) + 3)
+    now_ = h('section', { class: `home-now${others.length ? '' : ' solo'}` },
+      homeBookEvents(h('div', { class: 'now-card' },
+        h('button', { class: 'now-cover', 'aria-label': `${started ? 'Continue' : 'Start'} ${lead.title}`, onclick: () => openFresh(lead) }, coverEl({ ...lead, progress: null })),
+        h('div', { class: 'now-meta' },
+          h('p', { class: 'eyebrow' }, started ? 'Continue reading' : 'Up next'),
+          h('h2', { class: 'now-title' }, lead.title),
+          h('p', { class: 'now-author' }, lead.authors.join(', ') || 'Unknown author'),
+          started
+            ? h('div', { class: 'now-progress' },
+              progressBar(f),
+              h('p', { class: 'now-pct' }, h('strong', {}, pct(f)), ` read · opened ${whenLabel(lead.last_opened_at)}`))
+            : h('p', { class: 'now-pct' }, `Added ${whenLabel(lead.added_at)}`),
+          h('div', { class: 'now-actions' },
+            h('button', { class: 'primary', onclick: () => openFresh(lead) }, icon('open'), started ? 'Continue' : 'Start reading'),
+            h('button', { class: 'quiet-btn', onclick: () => showDetails(lead.id) }, 'Details')))), lead),
+      others.length ? h('div', { class: 'now-others' },
+        h('h3', {}, 'Also reading'),
+        ...others.map(b => homeBookEvents(h('button', { class: 'other-row', onclick: () => openFresh(b) },
+          coverEl({ ...b, progress: null }),
+          h('span', { class: 'other-meta' },
+            h('span', { class: 'other-title' }, b.title),
+            h('span', { class: 'other-author' }, b.authors[0] ?? 'Unknown author'),
+            h('span', { class: 'other-progress' }, progressBar(b.progress.fraction, 'home-bar thin'), h('span', {}, pct(b.progress.fraction))))), b)),
+        reading.length > others.length + (started ? 1 : 0)
+          ? h('button', { class: 'home-link', onclick: () => selectShelf('reading') }, `All ${reading.length} in progress`, icon('move'))
+          : null) : null)
+  }
+
+  // A single row of the newest books.
+  const recent = [...books].sort((a, b) => b.added_at.localeCompare(a.added_at)).slice(0, 10)
+  const recentSec = recent.length > 1 || !lead ? homeSection('Recently added', { label: 'All books', run: () => selectShelf('all') },
+    h('div', { class: 'home-rail' }, ...recent.map(b => homeBookEvents(h('button', { class: 'home-book', onclick: () => openFresh(b), title: b.title },
+      coverEl(b),
+      h('span', { class: 'hb-title' }, b.title),
+      h('span', { class: 'hb-author' }, b.authors[0] ?? 'Unknown author')), b)))) : null
+
+  // Your top-level shelves, as small labelled cases.
+  const top = state.shelves.filter(s => s.parent_id == null)
+  const shelfSec = homeSection('Your shelves', null,
+    h('div', { class: 'home-shelves' },
+      ...top.slice(0, 8).map(s => {
+        const ids = new Set([s.id, ...descendantsOf(s.id).map(x => x.id)])
+        const covers = state.all.filter(b => !b.hidden && b.shelves.some(x => ids.has(x))).slice(0, 3)
+        const tile = h('button', { class: 'home-shelf', style: s.color ? { '--c': s.color } : null, onclick: () => selectShelf(`shelf:${s.id}`) },
+          h('span', { class: 'hs-name' }, spine(s.color), h('span', {}, s.name)),
+          h('span', { class: 'hs-count' }, plural(s.total)),
+          h('span', { class: 'hs-covers', 'aria-hidden': 'true' }, ...covers.map(b => coverEl({ ...b, progress: null }))))
+        tile.addEventListener('contextmenu', e => { e.preventDefault(); shelfMenu(s.id, { at: { x: e.clientX, y: e.clientY } }) })
+        onLongPress(tile, () => shelfMenu(s.id, { at: tile }))
+        return tile
+      }),
+      top.length > 8 ? h('button', { class: 'home-shelf more', onclick: () => { $('#sidebar').classList.add('open') } }, h('span', { class: 'hs-name' }, `${top.length - 8} more`), h('span', { class: 'hs-count' }, 'in the sidebar')) : null,
+      top.length ? null : h('button', { class: 'home-shelf new', onclick: () => newShelfDialog() },
+        h('span', { class: 'hs-name' }, icon('plus'), h('span', {}, 'Make a shelf')),
+        h('span', { class: 'hs-count' }, 'School, Summer reads, Favourites…'))))
+
+  el.replaceChildren(...[hello, now_, recentSec, shelfSec].filter(Boolean))
 }
 
 /** What the grid shows: sub-shelves first, then books, with series stacked. */
@@ -917,7 +1030,7 @@ function renderHead() {
     s ? spine(s.color) : null,
     state.search ? `Results for “${state.search}”` : shelfName(),
   ].filter(Boolean))
-  if (state.search && state.shelf !== 'all') title.append(h('span', { class: 'in-shelf' }, ` in ${shelfName()}`))
+  if (state.search && !['all', 'home'].includes(state.shelf)) title.append(h('span', { class: 'in-shelf' }, ` in ${shelfName()}`))
   const stacks = state.items.filter(i => i.series).length
   const kids = state.items.filter(i => i.shelf).length
   $('#shelf-count').textContent = state.shelf === 'series'
@@ -1018,12 +1131,16 @@ function shelfTile({ shelf: s }) {
 function renderBooks() {
   const list = $('#books')
   state.items = viewItems()
+  const home = onHome()
+  const empty = !state.books.length && !state.search && ['all', 'home'].includes(state.shelf)
+  $('#library-main').classList.toggle('on-home', home)
+  if (home) state.items = []
   renderHead()
-  renderContinue()
-  const empty = !state.books.length && !state.search && state.shelf === 'all'
+  renderHome(home && !empty)
   $('#empty').hidden = !empty
-  $('.shelf-head').hidden = empty
-  list.hidden = empty
+  $('.shelf-head').hidden = empty || home
+  if (home) $('#crumbs').hidden = true
+  list.hidden = empty || home
   list.classList.toggle('in-series', state.series != null)
   list.replaceChildren(...state.items.map(i => i.book ? bookCard(i.book) : i.series ? seriesCard(i) : shelfTile(i)))
   if (!state.items.length && !empty) list.append(emptyShelf())
@@ -1282,7 +1399,7 @@ function bookMenu(ids, { at, fromBar = false } = {}) {
     !fromBar && { label: allHidden ? 'Unhide' : 'Hide', icon: allHidden ? 'show' : 'hide', run: () => setHidden(ids, !allHidden) },
     { label: 'Add a tag…', icon: 'tag', run: () => addTag(ids) },
     tags.length ? { label: 'Remove a tag…', icon: 'tag', run: () => removeTagMenu(ids, tags, at) } : null,
-    !fromBar && !state.selecting && { label: 'Select', icon: 'select', run: () => startSelecting(ids, { sticky: false }) },
+    !fromBar && !state.selecting && !onHome() && { label: 'Select', icon: 'select', run: () => startSelecting(ids, { sticky: false }) },
     '-',
     { label: one ? 'Delete…' : `Delete ${plural(books.length)}…`, icon: 'trash', danger: true, run: () => deleteBooks(ids) },
   ], { at, title: one ? one.title : plural(books.length) })
@@ -1419,6 +1536,7 @@ function seriesDialog(ids) {
   }
   const dlg = h('div', { class: 'modal lib-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Series' },
     h('form', { class: 'modal-card series-dialog', onsubmit: e => { e.preventDefault(); submit() } },
+      closeButton(() => close()),
       h('h3', {}, one ? `Series for “${one.title}”` : `Put ${plural(books.length)} in a series`),
       h('label', { class: 'field-label' }, 'Series', name, datalist),
       one
@@ -1905,8 +2023,8 @@ function wireMarquee() {
   const sc = $('#library-scroll')
   sc.addEventListener('pointerdown', e => {
     if (e.button !== 0 || e.pointerType !== 'mouse') return
-    if (e.target.closest('.card, button, input, select, a, .resume, #empty, .shelf-empty, .crumbs')) return
-    if (state.pickFor == null && !$('#books').contains(e.target) && e.target !== sc && !e.target.closest('.shelf-head, #continue')) return
+    if (onHome() || e.target.closest('.card, button, input, select, a, .resume, #empty, .shelf-empty, .crumbs, #home')) return
+    if (state.pickFor == null && !$('#books').contains(e.target) && e.target !== sc && !e.target.closest('.shelf-head')) return
     const r0 = sc.getBoundingClientRect()
     const sx = e.clientX - r0.left + sc.scrollLeft, sy = e.clientY - r0.top + sc.scrollTop
     const base = e.ctrlKey || e.metaKey || e.shiftKey ? new Set(state.sel) : new Set()
@@ -1951,15 +2069,16 @@ function wireMarquee() {
 
   // Right-click on empty space.
   sc.addEventListener('contextmenu', e => {
-    if (e.target.closest('.card, .resume, input')) return
+    if (e.target.closest('.card, .resume, .home-book, .home-shelf, input')) return
     e.preventDefault()
     const sid = currentShelfId()
+    const home = onHome()
     menu([
-      state.books.length ? { label: 'Select all', icon: 'all', hint: navigator.platform.startsWith('Mac') ? '⌘A' : 'Ctrl+A', run: () => { startSelecting([], { sticky: true }); selectAll() } } : null,
+      state.books.length && !home ? { label: 'Select all', icon: 'all', hint: navigator.platform.startsWith('Mac') ? '⌘A' : 'Ctrl+A', run: () => { startSelecting([], { sticky: true }); selectAll() } } : null,
       { label: 'New shelf…', icon: 'plus', run: () => newShelfInline() },
       sid != null ? { label: 'New shelf inside this one…', icon: 'folder', run: () => newShelfInline({ parent: sid }) } : null,
       sid != null ? { label: 'Add books to this shelf…', icon: 'shelf', run: () => pickBooksFor(sid) } : null,
-      state.series == null ? { label: 'Group series into stacks', icon: 'stack', checked: state.groupSeries, run: () => setGroupSeries(!state.groupSeries) } : null,
+      state.series == null && !home ? { label: 'Group series into stacks', icon: 'stack', checked: state.groupSeries, run: () => setGroupSeries(!state.groupSeries) } : null,
       '-',
       { label: 'Add books from files…', icon: 'open', run: importFiles },
     ], { at: { x: e.clientX, y: e.clientY } })
@@ -1971,6 +2090,7 @@ function onKey(e) {
   if (!$('#sources-view').hidden) return
   const mod = e.ctrlKey || e.metaKey
   if (mod && e.key.toLowerCase() === 'a') {
+    if (onHome()) return
     e.preventDefault()
     if (!state.selecting) startSelecting([], { sticky: true })
     selectAll()
