@@ -43,6 +43,8 @@ function renderSidebar() {
 function showView() {
   $('#library-scroll').hidden = true
   $('#sources-view').hidden = false
+  // Search, sort, Select and layout act on the library, so put them away here.
+  $('#library-main').classList.add('sources-open')
   document.dispatchEvent(new CustomEvent('sources-shown'))
   $$('#shelves .shelf, #user-shelves .shelf, #format-shelves .shelf, #tag-shelves .shelf').forEach(b => b.classList.remove('active'))
   $('#sidebar').classList.remove('open')
@@ -52,6 +54,7 @@ function hideSources() {
   st.current = null
   $('#sources-view').hidden = true
   $('#library-scroll').hidden = false
+  $('#library-main').classList.remove('sources-open')
   renderSidebar()
 }
 

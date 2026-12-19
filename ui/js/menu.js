@@ -36,7 +36,7 @@ export function popover(content, { at, title, className = '', onClose } = {}) {
     open = null
     layer.classList.add('closing')
     document.removeEventListener('keydown', onKey, true)
-    window.removeEventListener('resize', close)
+    window.removeEventListener('resize', onResize)
     setTimeout(() => layer.remove(), sheet ? 160 : 0)
     onClose?.()
     if (restore?.isConnected && document.activeElement?.closest?.('.menu-layer')) restore.focus?.()
@@ -44,7 +44,7 @@ export function popover(content, { at, title, className = '', onClose } = {}) {
   const onKey = e => {
     if (e.key === 'Escape') {
       e.preventDefault()
-      e.stopPropagation()
+      e.stopImmediatePropagation()
       close()
     } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       const items = [...el.querySelectorAll('.menu-item:not([disabled])')]
@@ -58,7 +58,17 @@ export function popover(content, { at, title, className = '', onClose } = {}) {
   layer.addEventListener('pointerdown', e => { if (e.target === layer) close() })
   layer.addEventListener('contextmenu', e => { e.preventDefault(); if (e.target === layer) close() })
   document.addEventListener('keydown', onKey, true)
-  window.addEventListener('resize', close)
+  // A menu at the pointer would be left floating in the wrong place, so it
+  // closes when the window changes size. A phone sheet only closes when the
+  // width changes (rotation): the on-screen keyboard shrinks the height when
+  // a field in the sheet is tapped, and that mustn't close it.
+  let lastWidth = innerWidth
+  const onResize = () => {
+    if (sheet && innerWidth === lastWidth) return
+    lastWidth = innerWidth
+    close()
+  }
+  window.addEventListener('resize', onResize)
   open = { el, close }
 
   if (!sheet) place(el, at)
@@ -198,7 +208,7 @@ export function promptText({ title, label, value = '', placeholder = '', ok = 'S
       if (problem) { msg.textContent = problem; input.focus(); return }
       done(v)
     }
-    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); done(null) } }
+    const onKey = e => { if (e.key === 'Escape') { e.stopImmediatePropagation(); done(null) } }
     const dlg = h('div', { class: 'modal lib-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
       h('form', { class: 'modal-card', onsubmit: e => { e.preventDefault(); submit() } },
         closeButton(() => done(null)),
@@ -243,6 +253,16 @@ export function onLongPress(el, fn, ms = 450) {
     if (timer && Math.hypot(e.clientX - sx, e.clientY - sy) > 10) cancel()
   })
   for (const t of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(t, cancel)
+  // Lifting the finger after a long press can send a click to whatever the
+  // menu just put under it (a sheet item). Drop that one click; a new touch
+  // (a fresh pointerdown) is never affected.
+  el.addEventListener('pointerup', () => {
+    if (!fired) return
+    const swallow = e => { if (!e.target.closest?.('.menu-layer')) return; e.preventDefault(); e.stopImmediatePropagation(); done() }
+    const done = () => { removeEventListener('click', swallow, true); removeEventListener('pointerdown', done, true) }
+    addEventListener('click', swallow, true)
+    addEventListener('pointerdown', done, true)
+  })
   el.addEventListener('click', e => {
     if (fired) { e.preventDefault(); e.stopImmediatePropagation(); fired = false }
   }, true)

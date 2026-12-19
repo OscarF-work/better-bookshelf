@@ -41,6 +41,7 @@
     --paper: #131715; --surface: #1a1f1c; --sunken: #222824; --ink: #e4e8e5; --graphite: #98a39d;
     --rule: #2b322e; --cloth: #0f251e; --cloth-ink: #dfe9e3; --cloth-dim: #7f998d;
     --brass: #c9a063; --brass-ink: #e2c08c; --brass-soft: #33291b; --oxblood: #e08a84; --focus: #c9a063;
+    --accent: #c9a063; --accent-ink: #140f08;
     --lift: 0 1px 1px rgb(0 0 0 / .35), 0 8px 18px -6px rgb(0 0 0 / .6);
     --lift-hover: 0 2px 2px rgb(0 0 0 / .4), 0 16px 28px -10px rgb(0 0 0 / .7);
     color-scheme: dark;
@@ -241,6 +242,20 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--focus); out
 
 /* ---------- Reader ---------- */
 #reader-view { flex-direction: column; --r-bg: #fbfaf7; --r-fg: #1d1d1f; background: var(--r-bg); color: var(--r-fg); }
+/* The reader keeps its own colours: its panels and dialogs follow the reading
+   theme (Aa), not the bookshelf theme from Settings. */
+#reader-view {
+  --paper: var(--r-bg);
+  --surface: color-mix(in srgb, var(--r-fg) 3%, var(--r-bg));
+  --sunken: color-mix(in srgb, var(--r-fg) 8%, var(--r-bg));
+  --ink: var(--r-fg);
+  --graphite: color-mix(in srgb, var(--r-fg) 62%, var(--r-bg));
+  --rule: color-mix(in srgb, var(--r-fg) 16%, var(--r-bg));
+  --brass-soft: color-mix(in srgb, var(--brass) 18%, var(--r-bg));
+  --brass-ink: color-mix(in srgb, var(--brass) 70%, var(--r-fg));
+  --accent: var(--r-fg);
+  --accent-ink: var(--r-bg);
+}
 .reader-chrome { display: flex; align-items: center; gap: 4px; padding: 8px 12px; background: var(--r-bg); color: var(--r-fg); z-index: 5; }
 .reader-chrome .icon-btn { color: inherit; opacity: .7; font-size: 17px; line-height: 1; padding: 8px 10px; }
 .reader-chrome .icon-btn:hover { opacity: 1; background: color-mix(in srgb, var(--r-fg) 9%, transparent); }
@@ -730,7 +745,9 @@ body.book-drag .ghost-shelf { display: none; }
   display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px 4px 8px; border-radius: 99px; font-size: 13px;
   background: var(--paper); border: 1px solid var(--rule);
 }
-.chip .spine { width: 5px; height: 12px; }
+.chip { max-width: 100%; min-width: 0; }
+.chip .spine { width: 5px; height: 12px; flex: none; }
+.chip .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .chip.add { color: var(--graphite); border-style: dashed; }
 .chip.add svg { width: 13px; height: 13px; }
 .details-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -1127,3 +1144,6 @@ body.reordering, body.reordering * { cursor: grabbing !important; }
   #settings-body { padding-left: 18px; padding-right: 18px; }
   .theme-grid { grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 10px; }
 }
+
+/* Find books: the library's search, sort, select and layout don't apply. */
+#library-main.sources-open :is(#search, #sort, #select-mode, #group-series, #main-toolbar .seg, #select-bar) { display: none !important; }

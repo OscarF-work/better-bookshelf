@@ -1,6 +1,7 @@
 import { api, isAndroid, isMobile } from './api.js'
 import { $, $$, h, toast, debounce, coverColor, pct, prefs } from './util.js'
 import { menu, popover, closeMenu, menuOpen, icon, promptText, onLongPress, lastPointer, closeButton } from './menu.js'
+import { settingsOpen } from './settings.js'
 
 const FORMAT_LABELS = {
   epub: 'EPUB', pdf: 'PDF', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', fbz: 'FB2 (zip)',
@@ -546,7 +547,9 @@ function newShelfInline({ bookIds = [], parent = null } = {}) {
     row.scrollIntoView({ block: 'nearest' })
     input.focus()
     let done = false
-    const finish = async commit => {
+    // `blurred`: focus already moved elsewhere, so on an error give up rather
+    // than pulling focus back into the field again and again.
+    const finish = async (commit, blurred = false) => {
       if (done) return
       const name = input.value.trim()
       if (commit && name) {
@@ -562,9 +565,9 @@ function newShelfInline({ bookIds = [], parent = null } = {}) {
           resolve(shelf)
         } catch (e) {
           toast(String(e))
-          input.focus()
+          if (!blurred) { input.focus(); return }
         }
-        return
+        if (done) return
       }
       done = true
       row.remove()
@@ -575,7 +578,7 @@ function newShelfInline({ bookIds = [], parent = null } = {}) {
       if (e.key === 'Enter') { e.preventDefault(); finish(true) }
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false) }
     })
-    input.addEventListener('blur', () => setTimeout(() => finish(!!input.value.trim()), 0))
+    input.addEventListener('blur', () => setTimeout(() => finish(!!input.value.trim(), true), 0))
   })
 }
 
@@ -613,7 +616,7 @@ function renameShelfInline(id) {
   input.focus()
   input.select()
   let done = false
-  const finish = async commit => {
+  const finish = async (commit, blurred = false) => {
     if (done) return
     const name = input.value.trim()
     if (commit && name && name !== s.name) {
@@ -621,8 +624,8 @@ function renameShelfInline(id) {
         await api.shelfRename(id, name)
       } catch (e) {
         toast(String(e))
-        input.focus()
-        return
+        // After a blur, keep the old name instead of pulling focus back.
+        if (!blurred) { input.focus(); return }
       }
     }
     done = true
@@ -634,7 +637,7 @@ function renameShelfInline(id) {
     if (e.key === 'Enter') { e.preventDefault(); finish(true) }
     if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false) }
   })
-  input.addEventListener('blur', () => setTimeout(() => finish(true), 0))
+  input.addEventListener('blur', () => setTimeout(() => finish(true, true), 0))
 }
 
 async function renameShelfDialog(id) {
@@ -833,10 +836,19 @@ function progressBar(f, cls = 'home-bar') {
     h('i', { style: { width: pct(f) } }))
 }
 
+/** "N more in the sidebar": on a phone slide the sidebar in; on a wide screen it's already there, so bring the shelves into view. */
+function showMoreShelves() {
+  if (matchMedia('(max-width: 760px)').matches) { $('#sidebar').classList.add('open'); return }
+  const list = $('#user-shelves')
+  list?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  list?.querySelector('.shelf')?.focus({ preventScroll: true })
+}
+
 /** Right-click or long-press a book on Home for its menu. */
 function homeBookEvents(el, book) {
   el.addEventListener('contextmenu', e => {
     e.preventDefault()
+    e.stopPropagation()
     bookMenu([book.id], { at: e.clientX || e.clientY ? { x: e.clientX, y: e.clientY } : el })
   })
   onLongPress(el, () => bookMenu([book.id], { at: el }))
@@ -931,7 +943,7 @@ function renderHome(show) {
         onLongPress(tile, () => shelfMenu(s.id, { at: tile }))
         return tile
       }),
-      top.length > 8 ? h('button', { class: 'home-shelf more', onclick: () => { $('#sidebar').classList.add('open') } }, h('span', { class: 'hs-name' }, `${top.length - 8} more`), h('span', { class: 'hs-count' }, 'in the sidebar')) : null,
+      top.length > 8 ? h('button', { class: 'home-shelf more', onclick: showMoreShelves }, h('span', { class: 'hs-name' }, `${top.length - 8} more`), h('span', { class: 'hs-count' }, 'in the sidebar')) : null,
       top.length ? null : h('button', { class: 'home-shelf new', onclick: () => newShelfDialog() },
         h('span', { class: 'hs-name' }, icon('plus'), h('span', {}, 'Make a shelf')),
         h('span', { class: 'hs-count' }, 'School, Summer reads, Favourites…'))))
@@ -1350,6 +1362,7 @@ async function addPicked() {
 function pickBooksFor(id) {
   closeMenu()
   state.shelf = 'all'
+  state.series = null
   state.search = ''
   $('#search').value = ''
   state.sel.clear()
@@ -1509,7 +1522,7 @@ function seriesDialog(ids) {
     document.removeEventListener('keydown', onKey, true)
     return v
   }
-  const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close() } }
+  const onKey = e => { if (e.key === 'Escape') { e.stopImmediatePropagation(); close() } }
   const submit = async () => {
     const series = name.value.trim()
     if (!series) { msg.textContent = 'Give the series a name.'; name.focus(); return }
@@ -1769,16 +1782,26 @@ async function setFinished(ids, finished) {
 }
 
 async function addTag(ids) {
-  const tag = await promptText({ title: ids.length === 1 ? 'Add a tag' : `Tag ${plural(ids.length)}`, label: 'Tag', placeholder: 'e.g. fantasy, to-read', ok: 'Add tag' })
-  if (!tag) return
-  const add = ids.filter(id => !byId(id)?.tags.includes(tag))
+  const input = await promptText({ title: ids.length === 1 ? 'Add a tag' : `Tag ${plural(ids.length)}`, label: 'Tags, separated by commas', placeholder: 'e.g. fantasy, to-read', ok: 'Add tag' })
+  if (!input) return
+  // Edit details keeps tags as a comma-separated list, so a tag can't contain a comma.
+  const tags = [...new Set(input.split(',').map(t => t.trim()).filter(Boolean))]
+  if (!tags.length) return
+  const added = []
   try {
-    await api.addTag(add, tag)
+    for (const tag of tags) {
+      const add = ids.filter(id => !byId(id)?.tags.includes(tag))
+      if (add.length) await api.addTag(add, tag)
+      added.push({ tag, add })
+    }
   } catch (e) {
     toast(String(e))
+    if (added.length) afterAction()
     return
   }
-  toast(`Tagged ${plural(add.length)} “${tag}”`, 4000, add.length ? { label: 'Undo', run: () => api.removeTag(add, tag).then(refresh) } : null)
+  const n = new Set(added.flatMap(a => a.add)).size
+  const undo = () => Promise.all(added.filter(a => a.add.length).map(a => api.removeTag(a.add, a.tag))).then(refresh)
+  toast(`Tagged ${plural(n)} ${tags.map(t => `“${t}”`).join(', ')}`, 4000, n ? { label: 'Undo', run: undo } : null)
   afterAction()
 }
 
@@ -2116,8 +2139,12 @@ function wireSidebarClose() {
 }
 
 function onKey(e) {
-  if ($('#library-view').hidden || editing(e) || menuOpen() || document.querySelector('.lib-modal')) return
-  if (!$('#sources-view').hidden) return
+  if ($('#library-view').hidden || editing(e) || menuOpen() || document.querySelector('.lib-modal') || settingsOpen()) return
+  if (!$('#sources-view').hidden) {
+    // Find books: Esc closes a source's settings panel; library shortcuts don't apply.
+    if (e.key === 'Escape' && !$('#details').hidden) { e.preventDefault(); closeDetails() }
+    return
+  }
   const mod = e.ctrlKey || e.metaKey
   if (mod && e.key.toLowerCase() === 'a') {
     if (onHome()) return
@@ -2151,7 +2178,7 @@ async function showDetails(id) {
       h('button', { onclick: () => editDetails(book) }, 'Edit'),
       h('button', { class: 'icon-btn more-btn', 'aria-label': 'More', title: 'More', onclick: e => detailsMenu(book, e.currentTarget) }, icon('more'))),
     h('div', { class: 'details-shelves' },
-      ...onShelves.map(s => h('button', { class: 'chip', onclick: () => selectShelf(`shelf:${s.id}`), title: `Open ${s.name}` }, spine(s.color), s.name)),
+      ...onShelves.map(s => h('button', { class: 'chip', onclick: () => selectShelf(`shelf:${s.id}`), title: `Open ${s.name}` }, spine(s.color), h('span', { class: 'chip-name' }, s.name))),
       h('button', { class: 'chip add', onclick: e => detailsShelfPicker(book, e.currentTarget) }, icon('plus'), onShelves.length ? 'Shelf' : 'Add to shelf')),
     book.description ? h('p', { class: 'desc' }, book.description) : null,
     h('dl', {},
