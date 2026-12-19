@@ -108,6 +108,7 @@ export async function initLibrary({ openBook }) {
   $('#import-folder').onclick = importFolder
   $('#details-close').onclick = closeDetails
   $('#menu-btn').onclick = () => $('#sidebar').classList.toggle('open')
+  wireSidebarClose()
   $('#shelves').addEventListener('click', e => {
     const b = e.target.closest('[data-shelf]')
     if (b) selectShelf(b.dataset.shelf)
@@ -2083,6 +2084,35 @@ function wireMarquee() {
       { label: 'Add books from files…', icon: 'open', run: importFiles },
     ], { at: { x: e.clientX, y: e.clientY } })
   })
+}
+
+/**
+ * On phones the sidebar slides over the page. Close it with its ×, a tap on
+ * the dimmed page beside it, a swipe to the left, or Esc.
+ */
+function wireSidebarClose() {
+  const side = $('#sidebar')
+  const close = () => side.classList.remove('open')
+  $('#sidebar-close').onclick = close
+  $('#sidebar-scrim').addEventListener('click', close)
+  let start = null
+  side.addEventListener('touchstart', e => {
+    const t = e.touches[0]
+    start = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null
+  }, { passive: true })
+  side.addEventListener('touchend', e => {
+    if (!start) return
+    const t = e.changedTouches[0]
+    const dx = t.clientX - start.x, dy = t.clientY - start.y
+    start = null
+    if (dx < -60 && Math.abs(dx) > Math.abs(dy) * 1.5) close()
+  })
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !side.classList.contains('open') || editing(e) || menuOpen() || document.querySelector('.lib-modal')) return
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    close()
+  }, true)
 }
 
 function onKey(e) {
