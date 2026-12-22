@@ -272,6 +272,8 @@ class AudiobookEngine(
                 scheduleTick()
             } else {
                 main.removeCallbacks(tick)
+                // A phone too busy to play smoothly may never get as far as a tick.
+                save(force = false)
                 // Paused by hand just as it ran out. Pressing play again should not stop at once.
                 if (sleep.expired(positionMs())) endSleep()
             }
