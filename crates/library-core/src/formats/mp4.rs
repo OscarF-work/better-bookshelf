@@ -149,7 +149,7 @@ pub(super) fn read(path: &Path) -> io::Result<Mp4Info> {
         tracks.push(Track {
             bx: t,
             id,
-            chapter_refs: refs.chunks_exact(4).map(|c| be32(c, 0)).collect(),
+            chapter_refs: refs.as_chunks::<4>().0.iter().map(|c| be32(c, 0)).collect(),
             codec,
         });
     }
@@ -222,7 +222,7 @@ fn text_track(r: &mut Reader, trak: Bx, file_len: u64) -> io::Result<Vec<(String
     // Start time of each sample.
     let mut starts = Vec::with_capacity(samples);
     let mut t = 0u64;
-    'times: for e in stts.get(8..).unwrap_or_default().chunks_exact(8) {
+    'times: for e in stts.get(8..).unwrap_or_default().as_chunks::<8>().0 {
         for _ in 0..be32(e, 0) {
             if starts.len() == samples {
                 break 'times;
@@ -236,7 +236,9 @@ fn text_track(r: &mut Reader, trak: Bx, file_len: u64) -> io::Result<Vec<(String
     let runs: Vec<(u32, u32)> = stsc
         .get(8..)
         .unwrap_or_default()
-        .chunks_exact(12)
+        .as_chunks::<12>()
+        .0
+        .iter()
         .map(|e| (be32(e, 0), be32(e, 4)))
         .collect();
     let mut out = Vec::new();
@@ -288,7 +290,9 @@ fn sample_text(b: &[u8]) -> String {
     if text.starts_with(&[0xFE, 0xFF]) || text.starts_with(&[0xFF, 0xFE]) {
         let big = text[0] == 0xFE;
         let units: Vec<u16> = text[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| {
                 if big {
                     u16::from_be_bytes([c[0], c[1]])
