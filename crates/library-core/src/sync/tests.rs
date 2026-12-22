@@ -482,3 +482,191 @@ fn book_files_travel_and_removed_books_stay_removed() {
     a.sync(&t);
     assert_eq!(a.notes(&hash), vec!["kept"]);
 }
+
+/// Same audiobook on two devices: the place and a bookmark travel. A third
+/// device without it syncs quietly, with book files on too.
+#[test]
+fn audiobook_place_and_bookmarks_travel_but_not_files() {
+    use crate::import::{import_file, ImportOutcome};
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio/book.m4b");
+    let (c, t) = cloud();
+    let (a, b, other) = (device("Desktop"), device("Phone"), device("Tablet"));
+    for d in [&a, &b] {
+        let o = import_file(&mut d.lib.lock().unwrap(), &file);
+        assert!(matches!(o, ImportOutcome::Added { .. }), "{o:?}");
+    }
+    let book = a
+        .lib
+        .lock()
+        .unwrap()
+        .list_books(&BookQuery::default())
+        .unwrap()
+        .remove(0);
+    let hash = book.file_hash.as_str();
+    {
+        let lib = a.lib.lock().unwrap();
+        let place = ReadingProgress {
+            location: "t:1500".into(),
+            fraction: 0.5,
+        };
+        lib.set_progress(book.id, &place).unwrap();
+        let mark = AnnotationInput {
+            kind: "bookmark".into(),
+            location: "t:1200".into(),
+            note: "good bit".into(),
+            chapter: "Closing".into(),
+            fraction: Some(0.4),
+            ..Default::default()
+        };
+        lib.save_annotation(book.id, &mark).unwrap();
+    }
+    a.sync(&t);
+    let r = b.sync(&t);
+    assert_eq!(r.progress_moves.len(), 1);
+    assert_eq!(r.progress_moves[0].to_location.as_deref(), Some("t:1500"));
+    {
+        let id = b.id(hash);
+        let lib = b.lib.lock().unwrap();
+        assert_eq!(
+            lib.get_book(id).unwrap().progress.unwrap().location,
+            "t:1500"
+        );
+        let marks = lib.annotations(id).unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(
+            (marks[0].kind.as_str(), marks[0].location.as_str()),
+            ("bookmark", "t:1200")
+        );
+        assert_eq!(
+            (marks[0].note.as_str(), marks[0].chapter.as_str()),
+            ("good bit", "Closing")
+        );
+    }
+
+    let scratch = tempfile::tempdir().unwrap();
+    let files = |d: &Dev| sync_files(&d.lib, &t, scratch.path(), |_| {}).unwrap();
+    assert_eq!(files(&a), FilesReport::default());
+    // Even if some other version put one there, it isn't fetched.
+    std::fs::create_dir_all(c.path().join("books")).unwrap();
+    std::fs::copy(&file, c.path().join(format!("books/{hash}.m4b"))).unwrap();
+    other.sync(&t);
+    assert_eq!(files(&other), FilesReport::default());
+    other.sync(&t);
+    assert!(other
+        .lib
+        .lock()
+        .unwrap()
+        .find_by_hash(hash)
+        .unwrap()
+        .is_none());
+
+    // Added there later, it picks up its place.
+    import_file(&mut other.lib.lock().unwrap(), &file);
+    other.sync(&t);
+    let id = other.id(hash);
+    let got = other.lib.lock().unwrap().get_book(id).unwrap();
+    assert_eq!(got.progress.unwrap().location, "t:1500");
+}
+
+fn place(ms: i64) -> ReadingProgress {
+    ReadingProgress {
+        location: format!("t:{ms}"),
+        fraction: ms as f64 / 36_000_000.0,
+    }
+}
+
+impl Dev {
+    fn put(&self, ms: i64) {
+        let id = self.id("h1");
+        self.lib
+            .lock()
+            .unwrap()
+            .set_progress(id, &place(ms))
+            .unwrap();
+    }
+
+    fn book(&self) -> crate::Book {
+        let id = self.id("h1");
+        self.lib.lock().unwrap().get_book(id).unwrap()
+    }
+
+    fn location(&self) -> String {
+        self.book().progress.unwrap().location
+    }
+}
+
+/// The phone's player saved a place while the app was closed. The desktop
+/// played on after that. Opening the phone app must not undo the desktop's.
+#[test]
+fn a_place_saved_earlier_does_not_beat_a_newer_one() {
+    for synced_first in [false, true] {
+        let (_c, t) = cloud();
+        let (phone, desk) = (device("Phone"), device("Desktop"));
+        phone.add_book("h1", "Dune");
+        desk.add_book("h1", "Dune");
+        phone.put(100_000);
+        phone.sync(&t);
+        desk.sync(&t);
+        pause();
+        let saved_at = wall_ms();
+        pause();
+        desk.put(9_000_000);
+        desk.sync(&t);
+        pause();
+
+        if synced_first {
+            phone.sync(&t);
+        }
+        let id = phone.id("h1");
+        let written = phone
+            .lib
+            .lock()
+            .unwrap()
+            .set_progress_at(id, &place(36_000_000), saved_at, true)
+            .unwrap();
+        assert_eq!(written, !synced_first);
+        phone.sync(&t);
+        desk.sync(&t);
+        phone.sync(&t);
+        for d in [&phone, &desk] {
+            assert_eq!(d.location(), "t:9000000");
+        }
+        // The finished mark carries its own time too.
+        if !synced_first {
+            let at = desk.book().finished_at.unwrap();
+            assert_eq!(rfc3339_ms(&at), Some(saved_at));
+        }
+
+        // Listening after that does win.
+        pause();
+        let later = wall_ms();
+        let lib = phone.lib.lock().unwrap();
+        assert!(lib
+            .set_progress_at(id, &place(9_500_000), later, false)
+            .unwrap());
+        drop(lib);
+        phone.sync(&t);
+        desk.sync(&t);
+        assert_eq!(desk.location(), "t:9500000");
+    }
+}
+
+/// 30 seconds is under 0.1% of ten hours, but a loaded player has to hear it.
+#[test]
+fn small_moves_in_long_audiobooks_are_reported() {
+    let (_c, t) = cloud();
+    let (a, b) = (device("Desktop"), device("Phone"));
+    a.add_book("h1", "Dune");
+    b.add_book("h1", "Dune");
+    a.put(3_600_000);
+    a.sync(&t);
+    b.sync(&t);
+    for (to, moves) in [(3_630_000, 1), (3_630_400, 0)] {
+        pause();
+        a.put(to);
+        a.sync(&t);
+        let r = b.sync(&t);
+        assert_eq!(r.progress_moves.len(), moves, "{to}");
+        assert_eq!(b.location(), format!("t:{to}"));
+    }
+}

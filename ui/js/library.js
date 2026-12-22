@@ -1,11 +1,13 @@
 import { api, isAndroid, isMobile } from './api.js'
-import { $, $$, h, toast, debounce, coverColor, pct, prefs } from './util.js'
+import { $, $$, h, toast, debounce, pct, prefs, span } from './util.js'
 import { menu, popover, closeMenu, menuOpen, icon, promptText, onLongPress, lastPointer, closeButton } from './menu.js'
 import { settingsOpen } from './settings.js'
+import { coverEl, isAudio, inProgress, nearEnd, leftLabel, openLabel, readVerb } from './books.js'
+import { releaseAudio, audioLibraryChanged } from './player.js'
 
 const FORMAT_LABELS = {
   epub: 'EPUB', pdf: 'PDF', mobi: 'MOBI', azw3: 'AZW3', fb2: 'FB2', fbz: 'FB2 (zip)',
-  cbz: 'Comics (CBZ)', cbr: 'Comics (CBR)', txt: 'Text',
+  cbz: 'Comics (CBZ)', cbr: 'Comics (CBR)', txt: 'Text', audio: 'Audiobooks',
 }
 
 // Shelf colours: light enough to read on the cloth sidebar and on paper.
@@ -29,6 +31,7 @@ const state = {
   counts: { finished: 0, hidden: 0 },
   selected: null, // the book in the details panel
   extensions: [],
+  audioExtensions: [],
   // Multi-select
   sel: new Set(),
   selecting: false,
@@ -84,6 +87,7 @@ export async function initLibrary({ openBook }) {
   onOpenBook = openBook
   const info = await api.info()
   state.extensions = info.extensions
+  state.audioExtensions = info.audio_extensions ?? []
 
   $('#sort').value = state.sort
   setLayout(state.layout)
@@ -126,10 +130,10 @@ export async function initLibrary({ openBook }) {
     syncSelection()
   })
 
-  api.onImportProgress(({ done, total, title }) => {
+  api.onImportProgress(({ done, total, title, fraction }) => {
     const el = $('#import-status')
     el.hidden = done >= total
-    el.textContent = `Importing ${done} of ${total}${title ? `: ${title}` : ''}`
+    el.textContent = `Importing ${done} of ${total}${title ? `: ${title}` : ''}${fraction ? ` (${pct(fraction)})` : ''}`
   })
 
   // Desktop drag & drop of files and folders.
@@ -268,9 +272,10 @@ async function load() {
       api.listBooks({ visibility: 'all' }),
     ])
     let list = books
-    if (state.shelf === 'reading') list = list.filter(b => b.last_opened_at && !b.finished_at && (b.progress?.fraction ?? 0) < 0.99)
+    if (state.shelf === 'reading') list = list.filter(b => b.last_opened_at && !b.finished_at && !nearEnd(b, 0.99))
     state.books = list
     state.all = all
+    audioLibraryChanged(all)
     state.shelves = shelves
     // A shelf deleted elsewhere: fall back to all books.
     if (currentShelfId() != null && !shelfById(currentShelfId())) {
@@ -778,29 +783,9 @@ function wireShelfReorder(nav) {
 
 /* ---------- Books ---------- */
 
-function coverEl(book) {
-  const cover = h('div', { class: 'cover' })
-  if (book.cover_path) {
-    const img = h('img', { src: api.fileUrl(book.cover_path), loading: 'lazy', alt: '', draggable: 'false' })
-    img.onerror = () => img.replaceWith(placeholder(book))
-    cover.append(img)
-  } else {
-    cover.append(placeholder(book))
-  }
-  const f = book.progress?.fraction
-  if (f > 0 && f < 0.995 && !book.finished_at) cover.append(h('span', { class: 'ribbon', title: `${pct(f)} read` }))
-  return cover
-}
-
-function placeholder(book) {
-  return h('div', { class: 'placeholder', style: { '--cloth': coverColor(book.title + book.authors.join()) } },
-    h('div', { class: 't' }, book.title),
-    book.authors.length ? h('div', { class: 'a' }, book.authors[0]) : null)
-}
-
 function shelfName() {
   if (state.shelf === 'home') return 'Home'
-  if (state.shelf === 'reading') return 'Continue reading'
+  if (state.shelf === 'reading') return 'In progress'
   if (state.shelf === 'series') return 'Series'
   if (state.shelf === 'finished') return 'Finished'
   if (state.shelf === 'hidden') return 'Hidden'
@@ -811,8 +796,6 @@ function shelfName() {
 }
 
 /* ---------- Home: a calm dashboard instead of every book at once ---------- */
-
-const inProgress = b => !b.finished_at && (b.progress?.fraction ?? 0) > 0 && b.progress.fraction < 0.995
 
 function greeting(now = new Date()) {
   const hr = now.getHours()
@@ -891,30 +874,31 @@ function renderHome(show) {
   if (lead) {
     const started = inProgress(lead)
     const f = lead.progress?.fraction ?? 0
+    const audio = isAudio(lead)
     const others = reading.slice(started ? 1 : 0, (started ? 1 : 0) + 3)
     now_ = h('section', { class: `home-now${others.length ? '' : ' solo'}` },
       homeBookEvents(h('div', { class: 'now-card' },
         h('button', { class: 'now-cover', 'aria-label': `${started ? 'Continue' : 'Start'} ${lead.title}`, onclick: () => openFresh(lead) }, coverEl({ ...lead, progress: null })),
         h('div', { class: 'now-meta' },
-          h('p', { class: 'eyebrow' }, started ? 'Continue reading' : 'Up next'),
+          h('p', { class: 'eyebrow' }, started ? `Continue ${audio ? 'listening' : 'reading'}` : 'Up next'),
           h('h2', { class: 'now-title' }, lead.title),
           h('p', { class: 'now-author' }, lead.authors.join(', ') || 'Unknown author'),
           started
             ? h('div', { class: 'now-progress' },
               progressBar(f),
-              h('p', { class: 'now-pct' }, h('strong', {}, pct(f)), ` read · opened ${whenLabel(lead.last_opened_at)}`))
-            : h('p', { class: 'now-pct' }, `Added ${whenLabel(lead.added_at)}`),
+              h('p', { class: 'now-pct' }, h('strong', {}, pct(f)), audio && leftLabel(lead) ? ` · ${leftLabel(lead)}` : ' read', ` · opened ${whenLabel(lead.last_opened_at)}`))
+            : h('p', { class: 'now-pct' }, [audio && lead.duration_ms ? span(lead.duration_ms) : null, `Added ${whenLabel(lead.added_at)}`].filter(Boolean).join(' · ')),
           h('div', { class: 'now-actions' },
-            h('button', { class: 'primary', onclick: () => openFresh(lead) }, icon('open'), started ? 'Continue' : 'Start reading'),
+            h('button', { class: 'primary', onclick: () => openFresh(lead) }, icon(audio ? 'headphones' : 'open'), started ? 'Continue' : `Start ${audio ? 'listening' : 'reading'}`),
             h('button', { class: 'quiet-btn', onclick: () => showDetails(lead.id) }, 'Details')))), lead),
       others.length ? h('div', { class: 'now-others' },
-        h('h3', {}, 'Also reading'),
+        h('h3', {}, others.some(isAudio) ? 'Also in progress' : 'Also reading'),
         ...others.map(b => homeBookEvents(h('button', { class: 'other-row', onclick: () => openFresh(b) },
           coverEl({ ...b, progress: null }),
           h('span', { class: 'other-meta' },
             h('span', { class: 'other-title' }, b.title),
             h('span', { class: 'other-author' }, b.authors[0] ?? 'Unknown author'),
-            h('span', { class: 'other-progress' }, progressBar(b.progress.fraction, 'home-bar thin'), h('span', {}, pct(b.progress.fraction))))), b)),
+            h('span', { class: 'other-progress' }, progressBar(b.progress.fraction, 'home-bar thin'), h('span', {}, isAudio(b) && leftLabel(b) ? leftLabel(b) : pct(b.progress.fraction))))), b)),
         reading.length > others.length + (started ? 1 : 0)
           ? h('button', { class: 'home-link', onclick: () => selectShelf('reading') }, `All ${reading.length} in progress`, icon('move'))
           : null) : null)
@@ -1030,7 +1014,7 @@ function renderHead() {
     if (!state.pickFor) {
       actions.append(...[
         next ? h('button', { class: 'small-btn primary', onclick: () => openFresh(next), title: next.title },
-          icon('open'), (next.progress?.fraction ?? 0) > 0 ? `Continue ${seriesLabel(next) || ''}`.trim() : `Read ${seriesLabel(next) || 'next'}`) : null,
+          icon(isAudio(next) ? 'headphones' : 'open'), (next.progress?.fraction ?? 0) > 0 ? `Continue ${seriesLabel(next) || ''}`.trim() : `${readVerb(next)} ${isAudio(next) ? 'to ' : ''}${seriesLabel(next) || 'next'}`) : null,
         elsewhere > 0 && state.shelf !== 'all' ? h('button', { class: 'small-btn', onclick: () => selectShelf('all', { series: state.series }), title: 'Show the whole series from All books' },
           `${elsewhere} more in your library`) : null,
         h('button', { class: 'icon-btn', 'aria-label': `${name} options`, title: 'Series options', onclick: e => seriesMenu(state.series, { at: e.currentTarget }) }, icon('more')),
@@ -1395,7 +1379,7 @@ function bookMenu(ids, { at, fromBar = false } = {}) {
   const pos = state.series != null && one ? seriesBooks(state.series).findIndex(b => b.id === one.id) : -1
   const count = state.series != null ? seriesBooks(state.series).length : 0
   menu([
-    one && !fromBar && { label: one.progress && !one.finished_at ? `Resume at ${pct(one.progress.fraction)}` : 'Read', icon: 'open', run: () => openFresh(one) },
+    one && !fromBar && { label: openLabel(one), icon: isAudio(one) ? 'headphones' : 'open', run: () => openFresh(one) },
     one && !fromBar && { label: 'Details', icon: 'info', run: () => showDetails(one.id) },
     '-',
     !fromBar && { label: 'Add to shelf…', icon: 'shelf', run: () => shelfPicker(ids, { at }) },
@@ -1450,7 +1434,7 @@ function seriesMenu(key, { at } = {}) {
   const allFinished = books.every(b => b.finished_at)
   menu([
     state.series !== key ? { label: 'Open series', icon: 'series', run: () => openSeries(key) } : null,
-    next ? { label: `${(next.progress?.fraction ?? 0) > 0 ? 'Continue' : 'Read'} ${seriesLabel(next) || `“${next.title}”`}`, icon: 'open', hint: (next.progress?.fraction ?? 0) > 0 ? pct(next.progress.fraction) : '', run: () => openFresh(next) } : null,
+    next ? { label: `${(next.progress?.fraction ?? 0) > 0 ? 'Continue' : isAudio(next) ? 'Listen to' : 'Read'} ${seriesLabel(next) || `“${next.title}”`}`, icon: isAudio(next) ? 'headphones' : 'open', hint: (next.progress?.fraction ?? 0) > 0 ? pct(next.progress.fraction) : '', run: () => openFresh(next) } : null,
     '-',
     { label: 'Add series to shelf…', icon: 'shelf', run: () => shelfPicker(ids, { at }) },
     shelf ? { label: `Remove series from ${shelf.name}`, icon: 'remove', run: () => removeFromShelf(ids, sid) } : null,
@@ -1831,6 +1815,8 @@ async function deleteBooks(ids) {
     : `Delete ${plural(books.length)} and their files from the library folder? Their highlights and notes go too. This can't be undone.\n\nTo keep them but get them out of the way, choose Hide instead.`
   if (!(await api.confirm(msg, books.length === 1 ? 'Delete book' : `Delete ${plural(books.length)}`))) return
   let failed = []
+  // Stop one that is playing: Windows won't delete a file in use.
+  await releaseAudio(books.map(b => b.id))
   try {
     failed = await api.deleteBooks(books.map(b => b.id))
   } catch (e) {
@@ -2163,7 +2149,7 @@ function onKey(e) {
 
 /* ---------- Details panel ---------- */
 
-async function showDetails(id) {
+export async function showDetails(id) {
   const book = await api.getBook(id)
   state.selected = book
   const body = $('#details-body')
@@ -2172,9 +2158,9 @@ async function showDetails(id) {
   body.replaceChildren(...[
     h('div', { class: 'big-cover' }, coverEl(book)),
     h('h2', {}, book.title),
-    h('div', { class: 'by' }, book.authors.join(', ') || 'Unknown author'),
+    h('div', { class: 'by' }, book.authors.join(', ') || 'Unknown author', inProgress(book) && isAudio(book) && leftLabel(book) ? h('span', { class: 'by-left' }, leftLabel(book)) : null),
     h('div', { class: 'actions' },
-      h('button', { class: 'primary', onclick: () => openFresh(book) }, book.progress && !book.finished_at ? `Resume at ${pct(book.progress.fraction)}` : 'Read'),
+      h('button', { class: 'primary', onclick: () => openFresh(book) }, openLabel(book)),
       h('button', { onclick: () => editDetails(book) }, 'Edit'),
       h('button', { class: 'icon-btn more-btn', 'aria-label': 'More', title: 'More', onclick: e => detailsMenu(book, e.currentTarget) }, icon('more'))),
     h('div', { class: 'details-shelves' },
@@ -2185,10 +2171,13 @@ async function showDetails(id) {
       book.series ? [h('dt', {}, 'Series'), h('dd', {},
         h('button', { class: 'quiet-link', title: 'Show the series in order', onclick: () => { const k = seriesKey(book.series); closeDetails(); selectShelf('all', { series: k }) } },
           `${book.series.trim()}${book.series_index != null ? `, book ${seriesNum(book.series_index)}` : ''}`))] : null,
+      book.narrator ? [h('dt', {}, 'Read by'), h('dd', {}, book.narrator)] : null,
+      isAudio(book) && book.duration_ms ? [h('dt', {}, 'Length'), h('dd', {}, span(book.duration_ms))] : null,
+      isAudio(book) && book.track_count ? [h('dt', {}, 'Tracks'), h('dd', {}, book.track_count)] : null,
       book.publisher ? [h('dt', {}, 'Publisher'), h('dd', {}, book.publisher)] : null,
       book.language ? [h('dt', {}, 'Language'), h('dd', {}, book.language)] : null,
       book.tags.length ? [h('dt', {}, 'Tags'), h('dd', {}, book.tags.join(', '))] : null,
-      h('dt', {}, 'Format'), h('dd', {}, `${book.format.toUpperCase()}, ${fmtSize(book.file_size)}`),
+      h('dt', {}, 'Format'), h('dd', {}, `${isAudio(book) ? 'Audiobook' : book.format.toUpperCase()}, ${fmtSize(book.file_size)}`),
       h('dt', {}, 'Added'), h('dd', {}, new Date(book.added_at).toLocaleDateString()),
       book.finished_at ? [h('dt', {}, 'Finished'), h('dd', {}, new Date(book.finished_at).toLocaleDateString())] : null),
     h('p', { class: 'details-foot' },
@@ -2303,6 +2292,20 @@ async function importFiles() {
   }
 }
 
+/** Document ids are often encoded paths ("primary%3ABooks%2Fx.epub"). */
+function uriName(uri) {
+  let last = uri.split('/').pop()
+  try { last = decodeURIComponent(last) } catch {}
+  return last.split(/[/:]/).pop() || 'book'
+}
+
+/** Android's own lists give ids without an extension ("audio:1234",
+    "msf:56"). Those may be audio, and Rust finds out which are. */
+function mayBeAudio({ name }) {
+  const ext = /\.(\w+)$/.exec(name)?.[1]?.toLowerCase()
+  return ext ? state.audioExtensions.includes(ext) : true
+}
+
 async function doImportFiles() {
   // Android's picker filters by MIME type and knows none for fb2, azw3, ...,
   // so an extension filter would hide those books; let Rust sniff the format.
@@ -2313,14 +2316,28 @@ async function doImportFiles() {
   const content = paths.filter(p => p.startsWith('content://'))
   const plain = paths.filter(p => !p.startsWith('content://'))
   const results = plain.length ? await api.importPaths(plain) : []
-  for (const [i, uri] of content.entries()) {
+  const items = content.map(uri => ({ uri, name: uriName(uri) }))
+  // Several audio files picked at once are the parts of a book (or a few
+  // books), so they go in together to be sorted out. Everything else is one
+  // book per file.
+  const audio = items.filter(mayBeAudio)
+  const together = audio.length > 1 ? audio : []
+  const single = items.filter(x => !together.includes(x))
+  const status = text => {
     $('#import-status').hidden = false
-    $('#import-status').textContent = `Importing ${i + 1} of ${content.length}`
+    $('#import-status').textContent = text
+  }
+  if (together.length) {
+    status(`Importing ${together.length} files`)
     try {
-      // Document ids are often encoded paths ("primary%3ABooks%2Fx.epub"): decode first.
-      let last = uri.split('/').pop()
-      try { last = decodeURIComponent(last) } catch {}
-      const name = last.split(/[/:]/).pop() || 'book'
+      results.push(...await api.importAudioUris(together))
+    } catch (e) {
+      results.push({ status: 'failed', path: together[0].uri, error: String(e) })
+    }
+  }
+  for (const [i, { uri, name }] of single.entries()) {
+    status(`Importing ${i + 1} of ${single.length}`)
+    try {
       results.push(await api.importUri(uri, name))
     } catch (e) {
       results.push({ status: 'failed', path: uri, error: String(e) })

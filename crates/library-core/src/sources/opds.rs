@@ -161,6 +161,7 @@ pub fn preference(f: Option<Format>) -> u8 {
         Some(Format::Pdf) => 5,
         Some(Format::Txt) => 6,
         Some(Format::Cbr) => 7,
+        Some(Format::Audio) => 8,
         None => 9,
     }
 }

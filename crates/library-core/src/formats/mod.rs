@@ -1,9 +1,12 @@
 //! Format detection and per-format metadata extraction.
 
-mod comic;
+pub mod audio;
+pub(crate) mod comic;
 mod epub;
 mod fb2;
 mod mobi;
+mod mp3;
+mod mp4;
 mod pdf;
 pub(crate) mod xml;
 
@@ -12,6 +15,8 @@ use std::io::Read;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
+
+use audio::AudioKind;
 
 use crate::error::{Error, Result};
 use crate::model::BookMetadata;
@@ -28,10 +33,12 @@ pub enum Format {
     Cbz,
     Cbr,
     Txt,
+    /// An audiobook: one audio file, or a folder of tracks.
+    Audio,
 }
 
 impl Format {
-    pub const ALL: [Format; 9] = [
+    pub const ALL: [Format; 10] = [
         Format::Epub,
         Format::Pdf,
         Format::Mobi,
@@ -41,6 +48,7 @@ impl Format {
         Format::Cbz,
         Format::Cbr,
         Format::Txt,
+        Format::Audio,
     ];
 
     pub fn extension(self) -> &'static str {
@@ -54,6 +62,8 @@ impl Format {
             Format::Cbz => "cbz",
             Format::Cbr => "cbr",
             Format::Txt => "txt",
+            // Not a real extension: audio files keep their own.
+            Format::Audio => "audio",
         }
     }
 
@@ -69,8 +79,15 @@ impl Format {
 
     /// Extensions accepted by the import dialog.
     pub fn import_extensions() -> Vec<&'static str> {
-        let mut v: Vec<_> = Format::ALL.iter().map(|f| f.extension()).collect();
+        let mut v: Vec<_> = Format::ALL
+            .iter()
+            .filter(|f| **f != Format::Audio)
+            .map(|f| f.extension())
+            .collect();
         v.extend(["azw", "prc", "fb2.zip", "text"]);
+        v.extend(audio::AUDIO_EXTENSIONS);
+        // A zipped audiobook.
+        v.push("zip");
         v
     }
 }
@@ -98,7 +115,11 @@ pub fn detect_format(path: &Path) -> Result<Format> {
             Some("cbz") => Some(Format::Cbz),
             Some("cbr") => Some(Format::Cbr),
             Some("txt") | Some("text") => Some(Format::Txt),
-            _ => None,
+            _ => match audio::audio_kind_by_name(path) {
+                Some(AudioKind::Open(_)) => Some(Format::Audio),
+                Some(AudioKind::Audible) => return Err(audio::protected_error()),
+                None => None,
+            },
         }
     };
     if let Some(f) = by_ext {
@@ -124,9 +145,69 @@ fn sniff(path: &Path) -> Result<Option<Format>> {
         if head.len() >= 58 && &head[30..58] == b"mimetypeapplication/epub+zip" {
             return Ok(Some(Format::Epub));
         }
-        return Ok(Some(Format::Cbz));
+        return Ok(Some(match zip_audio(path) {
+            ZipAudio::None => Format::Cbz,
+            ZipAudio::Playable => Format::Audio,
+            ZipAudio::Protected => return Err(audio::protected_error()),
+        }));
+    }
+    // A name with some other extension isn't second-guessed: an .mp4 is a
+    // video, even though its first bytes look like an audiobook's.
+    if path.extension().is_none_or(|e| {
+        e.len() > 5
+            || !e
+                .to_string_lossy()
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric())
+    }) {
+        return match audio::audio_kind_by_magic(head) {
+            Some(AudioKind::Open(_)) => Ok(Some(Format::Audio)),
+            Some(AudioKind::Audible) => Err(audio::protected_error()),
+            None => Ok(None),
+        };
     }
     Ok(None)
+}
+
+/// The audio inside a zip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ZipAudio {
+    None,
+    Playable,
+    /// Only copy-protected files.
+    Protected,
+}
+
+/// Look for audio files in a zip by name. Reads only the zip's index.
+pub(crate) fn zip_audio(path: &Path) -> ZipAudio {
+    let Ok(zip) = File::open(path)
+        .map_err(zip::result::ZipError::from)
+        .and_then(|f| zip::ZipArchive::new(std::io::BufReader::new(f)))
+    else {
+        return ZipAudio::None;
+    };
+    let mut found = ZipAudio::None;
+    for name in zip.file_names() {
+        // An ebook with sound in it.
+        if name.eq_ignore_ascii_case("META-INF/container.xml") {
+            return ZipAudio::None;
+        }
+        if name.ends_with('/') || is_junk_entry(name) {
+            continue;
+        }
+        match audio::audio_kind_by_name(Path::new(name)) {
+            Some(AudioKind::Open(_)) => found = ZipAudio::Playable,
+            Some(AudioKind::Audible) if found == ZipAudio::None => found = ZipAudio::Protected,
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Files macOS adds to zips, and hidden files.
+pub(crate) fn is_junk_entry(name: &str) -> bool {
+    name.split(['/', '\\'])
+        .any(|p| p == "__MACOSX" || (p.starts_with('.') && p != "." && p != ".."))
 }
 
 /// Extract whatever metadata the file offers. Never fails on missing
@@ -142,6 +223,7 @@ pub fn extract_metadata(path: &Path, format: Format) -> Result<BookMetadata> {
             Format::Cbz => comic::metadata(path)?,
             Format::Pdf => pdf::metadata(path).unwrap_or_default(),
             Format::Mobi | Format::Azw3 => mobi::metadata(path).unwrap_or_default(),
+            Format::Audio => audio::metadata(path)?,
             Format::Cbr | Format::Txt => BookMetadata::default(),
         })
     });
@@ -245,6 +327,8 @@ pub(crate) fn sniff_image(bytes: &[u8]) -> &'static str {
         "jpg"
     }
 }
+
+pub(crate) use pdf::split_authors;
 
 /// Strip HTML tags from a description, collapsing whitespace.
 pub(crate) fn epub_strip_tags(s: &str) -> String {

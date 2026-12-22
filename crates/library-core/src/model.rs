@@ -30,7 +30,8 @@ pub struct Book {
     pub description: Option<String>,
     pub series: Option<String>,
     pub series_index: Option<f64>,
-    /// Absolute path of the book file inside the library folder.
+    /// Absolute path of the book file inside the library folder. For an
+    /// audiobook of several tracks, the folder that holds them.
     pub path: String,
     /// Absolute path of the extracted cover, if any.
     pub cover_path: Option<String>,
@@ -46,6 +47,41 @@ pub struct Book {
     pub finished_at: Option<String>,
     /// Ids of the user shelves the book is on.
     pub shelves: Vec<i64>,
+    /// Audiobooks only: total length, who reads it, number of files.
+    pub duration_ms: Option<i64>,
+    pub narrator: Option<String>,
+    pub track_count: Option<i64>,
+}
+
+/// What the player needs to know about an audiobook. All times are in
+/// milliseconds from the start of the whole book, tracks laid end to end.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioInfo {
+    pub id: i64,
+    pub duration_ms: i64,
+    pub tracks: Vec<AudioTrack>,
+    /// Never empty: embedded chapters, else one per track.
+    pub chapters: Vec<AudioChapter>,
+}
+
+/// One audio file of an audiobook.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioTrack {
+    pub index: i64,
+    pub path: String,
+    pub title: String,
+    pub duration_ms: i64,
+    pub start_ms: i64,
+    /// Where to stream it from, when the platform can't play `path` itself.
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AudioChapter {
+    pub index: i64,
+    pub title: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
 }
 
 /// A user-made shelf (a collection: books can be on several). Shelves can

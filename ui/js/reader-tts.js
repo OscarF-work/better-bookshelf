@@ -6,6 +6,7 @@
 
 import { isAndroid } from './api.js'
 import { $, toast, prefs } from './util.js'
+import { pauseAudio } from './player.js'
 
 let ctx
 let supported = false
@@ -68,6 +69,7 @@ export async function start(range) {
   const v = ctx.view
   if (!v || !supported) return
   stop()
+  pauseAudio() // one voice at a time
   const token = ++run
   state = { token, v, segments: [], i: 0, paused: false, utt: 0, voice: pickVoice(bookLang()), lang: bookLang() }
   $('#tts-bar').hidden = false

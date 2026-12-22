@@ -12,6 +12,8 @@ const USER_AGENT: &str = concat!("BetterBookshelf/", env!("CARGO_PKG_VERSION"));
 pub const MAX_FEED_BYTES: u64 = 8 * 1024 * 1024;
 /// Largest book we will download.
 pub const MAX_BOOK_BYTES: u64 = 512 * 1024 * 1024;
+/// Largest audiobook (or zip of one) we will download.
+pub const MAX_AUDIO_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// Whole-request deadlines, across all redirects, including reading the body.
 const FEED_DEADLINE: Duration = Duration::from_secs(120);
@@ -350,6 +352,14 @@ pub fn get_image(
     Ok((ct, r.body))
 }
 
+/// Does a file starting like this hold audio, or is it a zip that may? EPUBs
+/// are zips too, but say so up front.
+fn is_audio(head: &[u8]) -> bool {
+    let epub = head.get(30..58) == Some(b"mimetypeapplication/epub+zip".as_slice());
+    crate::formats::audio::audio_kind_by_magic(head).is_some()
+        || (head.starts_with(b"PK\x03\x04") && !epub)
+}
+
 /// Download a file to `dest`, streaming, with a size cap.
 pub fn download(
     url: &str,
@@ -362,11 +372,23 @@ pub fn download(
     let content_type = resp.content_type().to_string();
     let content_disposition = resp.header("content-disposition").map(str::to_string);
     let mut file = std::fs::File::create(dest)?;
-    let copied = std::io::copy(&mut resp.into_reader().take(MAX_BOOK_BYTES + 1), &mut file)?;
-    if copied > MAX_BOOK_BYTES {
+    let mut body = resp.into_reader();
+    let mut head = Vec::new();
+    (&mut body).take(68).read_to_end(&mut head)?;
+    let limit = if is_audio(&head) {
+        MAX_AUDIO_BYTES
+    } else {
+        MAX_BOOK_BYTES
+    };
+    let mut body = head.as_slice().chain(body);
+    let copied = std::io::copy(&mut (&mut body).take(limit + 1), &mut file)?;
+    if copied > limit {
         drop(file);
         let _ = std::fs::remove_file(dest);
-        return Err(Error::Network("the book is larger than 512 MB".into()));
+        return Err(Error::Network(format!(
+            "the book is larger than {} MB",
+            limit >> 20
+        )));
     }
     Ok(Response {
         final_url,

@@ -14,6 +14,7 @@ It's like Calibre, with a cleaner UI. Built with a Rust core and a Tauri 2 shell
 | CBZ | ✓ ComicInfo.xml + first page as cover | ✓ |
 | TXT | file name as title | ✓ (wrapped as FB2) |
 | CBR | stored only | not yet (RAR) |
+| Audiobooks: M4B, M4A, MP3, OGG, Opus, FLAC | ✓ title, author, narrator, length, chapters, cover | ✓ player |
 
 ## Home
 
@@ -40,6 +41,18 @@ Open **Settings** at the bottom of the sidebar (or press Ctrl/⌘+,). It slides 
 - The footer shows percent, time left in the chapter or book, page, or the clock. Chapter marks on the progress bar, and Back after a jump.
 - Click or tap the middle of the page to hide the bars. Press ? for keyboard shortcuts.
 
+## Listening
+
+Audiobooks live beside your ebooks, on the same shelves and in the same series, with a headphone badge.
+
+- Add an M4B, a folder of MP3s (one folder is one book, with CD1, CD2… folders joined) or a zip of audio files. Audible's protected AAX files can't be opened.
+- The player has a chapter list, 0.5× to 3× speed remembered per book, skip back and forward, bookmarks with notes, and a sleep timer that can stop at the end of a chapter.
+- A small player stays at the bottom while you browse your library.
+- On Android, playback carries on in the background, with controls on the lock screen, in the notification and on headsets.
+- Your place and bookmarks sync like reading progress. The audio files themselves are never uploaded: add the same files on each device and your place follows.
+
+On Linux, playback uses GStreamer. The `.deb` installs what it needs; on Fedora you may need to add an AAC plugin for M4B files.
+
 ## Organizing
 
 - Shelves: make your own (School, Summer reads…) with a colour. A book can sit on as many shelves as you like; deleting a shelf never deletes books.
@@ -64,6 +77,7 @@ There is no Better Bookshelf server: each device writes one small file to a `dev
 
 ```
 crates/library-core   Rust: format detection, metadata, SQLite library, import, sources
+crates/tauri-plugin-audiobook   Android background audio (Kotlin, Media3)
 src-tauri             Tauri 2 shell: commands exposed to the UI
 ui/                   Plain HTML/CSS/JS front end (no bundler)
 ui/vendor/foliate-js  Reader engine (MIT), git submodule

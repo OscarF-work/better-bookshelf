@@ -10,6 +10,8 @@ use super::manifest::{self, SettingKind, Settings, SourceKind, SourceManifest};
 use super::opds::{self, Feed, SearchLink};
 use super::web;
 use crate::error::{Error, Result};
+use crate::formats::audio::{audio_kind_by_magic, AudioKind};
+use crate::formats::{zip_audio, Format, ZipAudio};
 
 /// What the UI needs to show a source and its settings form.
 #[derive(Debug, Clone, Serialize)]
@@ -488,7 +490,7 @@ impl SourceRegistry {
         std::fs::create_dir_all(dir)?;
         let tmp = dir.join("download.part");
         let resp = http::download(url, auth.as_ref(), &tmp, Self::policy(&root))?;
-        let ext = opds::format_for_mime(mime)
+        let named = opds::format_for_mime(mime)
             .or_else(|| opds::format_for_mime(&resp.content_type))
             .map(|f| f.extension().to_string())
             .or_else(|| {
@@ -507,7 +509,15 @@ impl SourceRegistry {
                         .extension()
                         .map(|e| e.to_string_lossy().to_lowercase())
                 })
-            })
+            });
+        // Audio links often end in an id or a script's name. The importer goes
+        // by the extension first, so give the file the one its content has.
+        let known = |e: &String| Format::import_extensions().contains(&e.as_str());
+        let ext = named
+            .clone()
+            .filter(known)
+            .or_else(|| audio_extension(&tmp))
+            .or(named)
             .unwrap_or_else(|| "epub".into());
         let name = format!(
             "{}.{}",
@@ -521,6 +531,22 @@ impl SourceRegistry {
         let dest = dir.join(name);
         std::fs::rename(&tmp, &dest)?;
         Ok(dest)
+    }
+}
+
+/// The extension for a downloaded audiobook, judged by its content.
+fn audio_extension(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(12)
+        .read_to_end(&mut head)
+        .ok()?;
+    match audio_kind_by_magic(&head) {
+        Some(AudioKind::Open(e)) => Some(e.to_string()),
+        Some(AudioKind::Audible) => Some("aax".to_string()),
+        None => (zip_audio(path) != ZipAudio::None).then(|| "zip".to_string()),
     }
 }
 

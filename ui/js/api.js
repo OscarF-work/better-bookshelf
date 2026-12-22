@@ -8,7 +8,9 @@ export const api = {
   getBook: id => invoke('get_book', { id }),
   updateMetadata: (id, patch) => invoke('update_metadata', { id, patch }),
   deleteBook: id => invoke('delete_book', { id }),
-  setProgress: (id, progress) => invoke('set_progress', { id, progress }),
+  /** `at` (epoch ms): when the place was reached, if not now. It is then only
+      saved over an older one. Resolves to whether it was saved. */
+  setProgress: (id, progress, { at, finished } = {}) => invoke('set_progress', { id, progress, at: at ?? null, finished: finished ?? null }),
   markOpened: id => invoke('mark_opened', { id }),
   allTags: () => invoke('all_tags'),
   shelves: () => invoke('shelves_list'),
@@ -29,6 +31,11 @@ export const api = {
   deleteBooks: bookIds => invoke('books_delete', { bookIds }),
   importPaths: paths => invoke('import_paths', { paths }),
   importUri: (uri, name) => invoke('import_uri', { uri, name }),
+  importAudioUris: items => invoke('import_audio_uris', { items }),
+  audioInfo: id => invoke('audio_info', { id }),
+  /** A command of the native audiobook player (Android). */
+  audiobook: (cmd, args) => invoke(`plugin:audiobook|${cmd}`, args),
+  onAudiobookState: cb => T.core.addPluginListener('audiobook', 'state', cb),
   onImportProgress: cb => T.event.listen('import-progress', e => cb(e.payload)),
   takePendingOpen: () => invoke('take_pending_open'),
   onOpenBook: cb => T.event.listen('open-book', e => cb(e.payload)),
@@ -36,7 +43,7 @@ export const api = {
   fileUrl: path => T.core.convertFileSrc(path),
   pickFiles: extensions => T.dialog.open({
     multiple: true,
-    filters: extensions?.length ? [{ name: 'Books', extensions }] : undefined,
+    filters: extensions?.length ? [{ name: 'Books and audiobooks', extensions }] : undefined,
   }),
   pickFolder: () => T.dialog.open({ directory: true }),
   sources: () => invoke('sources_list'),

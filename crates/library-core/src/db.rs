@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 use crate::formats::Format;
-use crate::model::{Annotation, AnnotationInput, Book, BookMetadata, ReadingProgress};
+use crate::model::{
+    Annotation, AnnotationInput, AudioChapter, AudioInfo, AudioTrack, Book, BookMetadata,
+    ReadingProgress,
+};
 
 const MIGRATION_1: &str = r#"
 CREATE TABLE books (
@@ -120,6 +123,50 @@ CREATE TABLE sync_meta (
 ) WITHOUT ROWID;
 "#;
 
+/// Audiobooks (0.7). A book with format "audio" has one `audio_tracks` row per
+/// file, in playing order. `audio_chapters` holds embedded chapters only,
+/// timed from the start of the whole book.
+const MIGRATION_6: &str = r#"
+ALTER TABLE books ADD COLUMN duration_ms INTEGER;
+ALTER TABLE books ADD COLUMN narrator TEXT;
+ALTER TABLE books ADD COLUMN track_count INTEGER;
+CREATE TABLE audio_tracks (
+    book_id      INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    idx          INTEGER NOT NULL,
+    path         TEXT NOT NULL,
+    title        TEXT NOT NULL,
+    duration_ms  INTEGER NOT NULL,
+    size         INTEGER NOT NULL,
+    PRIMARY KEY (book_id, idx)
+) WITHOUT ROWID;
+CREATE TABLE audio_chapters (
+    book_id      INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    idx          INTEGER NOT NULL,
+    title        TEXT NOT NULL,
+    start_ms     INTEGER NOT NULL,
+    PRIMARY KEY (book_id, idx)
+) WITHOUT ROWID;
+"#;
+
+/// A book ready to be added: its files wait in a staging folder.
+pub(crate) struct NewBook {
+    pub meta: BookMetadata,
+    pub format: Format,
+    pub hash: String,
+    pub size: i64,
+    /// (where it is now, its name in the book's folder), in order.
+    pub files: Vec<(PathBuf, String)>,
+    pub audio: Option<NewAudio>,
+}
+
+pub(crate) struct NewAudio {
+    pub narrator: Option<String>,
+    /// (title, duration in ms, size) of each file.
+    pub tracks: Vec<(String, i64, i64)>,
+    /// Embedded chapters: (title, start in ms).
+    pub chapters: Vec<(String, i64)>,
+}
+
 /// Authors are stored as one text column, separated by this character.
 const SEP: char = '\u{1f}';
 
@@ -135,7 +182,7 @@ pub enum SortBy {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct BookQuery {
-    /// Free text matched against title, authors, series and tags.
+    /// Free text matched against title, authors, narrator, series and tags.
     pub search: Option<String>,
     pub format: Option<Format>,
     pub tag: Option<String>,
@@ -195,6 +242,29 @@ pub(crate) fn now() -> String {
     time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default()
+}
+
+pub(crate) fn rfc3339_ms(s: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|t| (t.unix_timestamp_nanos() / 1_000_000) as i64)
+}
+
+pub(crate) fn ms_to_rfc3339(ms: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000)
+        .ok()
+        .and_then(|t| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Lowercase, drop a leading article, for sorting.
@@ -270,6 +340,7 @@ impl Library {
         conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
         let lib = Library { root, conn };
         lib.migrate()?;
+        crate::staging::clean(lib.root());
         Ok(lib)
     }
 
@@ -285,6 +356,7 @@ impl Library {
             (3, MIGRATION_3),
             (4, MIGRATION_4),
             (5, MIGRATION_5),
+            (6, MIGRATION_6),
         ] {
             if version < target {
                 self.conn.execute_batch(&format!(
@@ -374,6 +446,157 @@ impl Library {
         self.get_book(id)
     }
 
+    /// Add a book whose files wait in a staging folder: the rows and the files
+    /// appear together, or not at all.
+    pub(crate) fn insert_staged(&mut self, new: &NewBook) -> Result<Book> {
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let mut placed = Vec::new();
+        let result = self.insert_staged_inner(new, &mut placed).and_then(|b| {
+            self.conn.execute_batch("COMMIT")?;
+            Ok(b)
+        });
+        if result.is_err() {
+            let _ = self.conn.execute_batch("ROLLBACK");
+            for p in &placed {
+                remove_file_logged(p);
+            }
+            if let Some(dir) = placed.last().and_then(|p| p.parent()) {
+                if dir != self.covers_dir() {
+                    let _ = std::fs::remove_dir(dir);
+                }
+            }
+        }
+        result
+    }
+
+    fn insert_staged_inner(&mut self, new: &NewBook, placed: &mut Vec<PathBuf>) -> Result<Book> {
+        let book = self.insert_book(&new.meta, new.format, Path::new(""), &new.hash, new.size)?;
+        let id = book.id;
+        placed.extend(book.cover_path.map(PathBuf::from));
+        let dir = self.books_dir().join(id.to_string());
+        std::fs::create_dir_all(&dir)?;
+        for (from, name) in &new.files {
+            let to = dir.join(name);
+            placed.push(to.clone());
+            std::fs::rename(from, &to)?;
+        }
+        let path = match new.files.as_slice() {
+            [(_, name)] => dir.join(name),
+            _ => dir.clone(),
+        };
+        self.set_path(id, &path)?;
+        if let Some(a) = &new.audio {
+            let total: i64 = a.tracks.iter().map(|t| t.1).sum();
+            self.conn.execute(
+                "UPDATE books SET duration_ms = ?1, narrator = ?2, track_count = ?3 WHERE id = ?4",
+                params![total, a.narrator, a.tracks.len() as i64, id],
+            )?;
+            let mut stmt = self
+                .conn
+                .prepare("INSERT INTO audio_tracks VALUES (?1, ?2, ?3, ?4, ?5, ?6)")?;
+            for (i, ((title, ms, size), (_, name))) in a.tracks.iter().zip(&new.files).enumerate() {
+                let path = dir.join(name);
+                stmt.execute(params![
+                    id,
+                    i as i64,
+                    path.to_string_lossy(),
+                    title,
+                    ms,
+                    size
+                ])?;
+            }
+            let mut stmt = self
+                .conn
+                .prepare("INSERT INTO audio_chapters VALUES (?1, ?2, ?3, ?4)")?;
+            for (i, (title, start)) in a.chapters.iter().enumerate() {
+                stmt.execute(params![id, i as i64, title, start])?;
+            }
+        }
+        self.get_book(id)
+    }
+
+    fn audio_tracks(&self, id: i64) -> Result<Vec<AudioTrack>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT idx, path, title, duration_ms FROM audio_tracks WHERE book_id = ?1 ORDER BY idx",
+        )?;
+        let mut start_ms = 0;
+        let v = stmt
+            .query_map([id], |r| {
+                let t = AudioTrack {
+                    index: r.get(0)?,
+                    path: r.get(1)?,
+                    title: r.get(2)?,
+                    duration_ms: r.get(3)?,
+                    start_ms,
+                    url: None,
+                };
+                start_ms += t.duration_ms;
+                Ok(t)
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(v)
+    }
+
+    /// Tracks and chapters of an audiobook.
+    pub fn audio_info(&self, id: i64) -> Result<AudioInfo> {
+        if self.get_book(id)?.format != Format::Audio {
+            return Err(Error::Invalid("this book isn't an audiobook".into()));
+        }
+        let tracks = self.audio_tracks(id)?;
+        let duration_ms = tracks.iter().map(|t| t.duration_ms).sum();
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT title, start_ms FROM audio_chapters WHERE book_id = ?1 ORDER BY idx",
+        )?;
+        let mut starts = stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<std::result::Result<Vec<(String, i64)>, _>>()?;
+        if starts.is_empty() {
+            starts = tracks
+                .iter()
+                .map(|t| (t.title.clone(), t.start_ms))
+                .collect();
+        }
+        let ends: Vec<i64> = starts
+            .iter()
+            .skip(1)
+            .map(|c| c.1)
+            .chain([duration_ms])
+            .collect();
+        let chapters = starts
+            .into_iter()
+            .zip(ends)
+            .enumerate()
+            .map(|(i, ((title, start_ms), end_ms))| AudioChapter {
+                index: i as i64,
+                title,
+                start_ms,
+                end_ms,
+            })
+            .collect();
+        Ok(AudioInfo {
+            id,
+            duration_ms,
+            tracks,
+            chapters,
+        })
+    }
+
+    /// Where one track of an audiobook is, if the book has it and it is
+    /// inside the library's `books/` folder.
+    pub fn audio_track_path(&self, book_id: i64, index: i64) -> Result<Option<PathBuf>> {
+        let path: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT path FROM audio_tracks WHERE book_id = ?1 AND idx = ?2",
+                params![book_id, index],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(path
+            .map(PathBuf::from)
+            .filter(|p| is_inside(p, &self.books_dir())))
+    }
+
     /// Point a book at a new file path (used after moving it into place).
     pub fn set_path(&self, id: i64, path: &Path) -> Result<()> {
         self.conn.execute(
@@ -417,6 +640,7 @@ impl Library {
                 );
                 sql.push_str(&format!(
                     " AND (b.title LIKE ?{n} ESCAPE '\\' OR b.authors LIKE ?{n} ESCAPE '\\' \
+                     OR b.narrator LIKE ?{n} ESCAPE '\\' \
                      OR b.series LIKE ?{n} ESCAPE '\\' \
                      OR EXISTS (SELECT 1 FROM book_tags t WHERE t.book_id = b.id AND t.tag LIKE ?{n} ESCAPE '\\'))",
                     n = args.len() + 1
@@ -558,6 +782,39 @@ impl Library {
         Ok(())
     }
 
+    /// Record a place that was reached at `at_ms` (since 1970), which can be a
+    /// while ago: the audiobook player saves places while the app is closed.
+    /// Stamping those as new would let them beat later listening on another
+    /// device. `finished` also marks the book finished, at that time.
+    ///
+    /// Changes nothing and returns false when the book has a newer place.
+    pub fn set_progress_at(
+        &self,
+        id: i64,
+        p: &ReadingProgress,
+        at_ms: i64,
+        finished: bool,
+    ) -> Result<bool> {
+        let opened = self.get_book(id)?.last_opened_at;
+        // Compared as times: as text, "…05Z" sorts after "…05.1Z".
+        if opened
+            .as_deref()
+            .and_then(rfc3339_ms)
+            .is_some_and(|o| o > at_ms)
+        {
+            return Ok(false);
+        }
+        // A clock that was ahead mustn't make this place win for days.
+        let at = ms_to_rfc3339(at_ms.min(wall_ms()));
+        self.conn.execute(
+            "UPDATE books SET progress_loc = ?1, progress_frac = ?2, last_opened_at = ?3,
+                finished_at = CASE WHEN ?4 THEN COALESCE(finished_at, ?3) ELSE finished_at END
+             WHERE id = ?5",
+            params![p.location, p.fraction.clamp(0.0, 1.0), at, finished, id],
+        )?;
+        Ok(true)
+    }
+
     pub fn mark_opened(&self, id: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE books SET last_opened_at = ?1 WHERE id = ?2",
@@ -642,25 +899,37 @@ impl Library {
     /// live inside the library folder.
     pub fn delete_book(&self, id: i64) -> Result<()> {
         let book = self.get_book(id)?;
+        // Read before the rows go with the book's.
+        let files: Vec<PathBuf> = if book.format == Format::Audio {
+            self.audio_tracks(id)?
+                .into_iter()
+                .map(|t| PathBuf::from(t.path))
+                .collect()
+        } else {
+            vec![PathBuf::from(&book.path)]
+        };
         if self.conn.execute("DELETE FROM books WHERE id = ?1", [id])? == 0 {
             return Err(Error::NotFound(id));
         }
         // The row is gone; failing to clean up files shouldn't undo that, so
         // file errors are logged rather than returned.
-        let inside = |p: &Path| p.starts_with(&self.root);
-        let file = PathBuf::from(&book.path);
-        if inside(&file) {
-            remove_file_logged(&file);
+        let inside = |p: &Path| is_inside(p, &self.root);
+        let mut dirs: Vec<&Path> = Vec::new();
+        for file in files.iter().filter(|f| inside(f)) {
+            remove_file_logged(file);
             if let Some(dir) = file.parent() {
-                if dir != self.books_dir() {
-                    // Only succeeds if empty; anything else is left alone.
-                    match std::fs::remove_dir(dir) {
-                        Ok(()) => {}
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => {
-                            tracing::warn!("could not remove book folder {}: {e}", dir.display())
-                        }
-                    }
+                if dir != self.books_dir() && !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        for dir in dirs {
+            // Only succeeds if empty; anything else is left alone.
+            match std::fs::remove_dir(dir) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    tracing::warn!("could not remove book folder {}: {e}", dir.display())
                 }
             }
         }
@@ -671,6 +940,15 @@ impl Library {
         }
         Ok(())
     }
+}
+
+/// Is `path` under `dir`? A path that climbs with ".." never counts.
+fn is_inside(path: &Path, dir: &Path) -> bool {
+    path != dir
+        && path.starts_with(dir)
+        && !path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
 /// Remove a file; a missing file is fine, other failures are logged.
@@ -735,6 +1013,9 @@ fn row_to_book(r: &Row) -> rusqlite::Result<Book> {
         hidden: r.get::<_, i64>("hidden")? != 0,
         finished_at: r.get("finished_at")?,
         shelves: Vec::new(),
+        duration_ms: r.get("duration_ms")?,
+        narrator: r.get("narrator")?,
+        track_count: r.get("track_count")?,
     })
 }
 
@@ -874,7 +1155,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 5);
+        assert_eq!(v, 6);
         assert!(lib.annotations(1).unwrap().is_empty());
         assert!(lib.shelves().unwrap().is_empty());
     }
@@ -911,6 +1192,83 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(lib.list_books(&q).unwrap().len(), 1);
+    }
+
+    /// A 0.6 library (version 5) keeps its books, which aren't audiobooks.
+    #[test]
+    fn migrates_version_5_database() {
+        let tmp = tempfile::tempdir().unwrap();
+        {
+            let conn = Connection::open(tmp.path().join("library.db")).unwrap();
+            conn.execute_batch(&format!(
+                "{MIGRATION_1} {MIGRATION_2} {MIGRATION_3} {MIGRATION_4} {MIGRATION_5}
+                 INSERT INTO books (id, title, sort_title, format, path, file_hash, file_size, added_at,
+                    progress_loc, progress_frac)
+                    VALUES (1, 'A', 'a', 'epub', '/x/a.epub', 'h1', 1, '2026-01-01T00:00:00Z', 'cfi', 0.5);
+                 PRAGMA user_version = 5;"
+            ))
+            .unwrap();
+        }
+        let lib = Library::open(tmp.path()).unwrap();
+        let b = lib.get_book(1).unwrap();
+        assert_eq!(
+            (b.format, b.progress.unwrap().fraction),
+            (Format::Epub, 0.5)
+        );
+        assert_eq!(
+            (b.duration_ms, b.narrator, b.track_count),
+            (None, None, None)
+        );
+        assert!(lib.audio_info(1).is_err());
+        assert_eq!(lib.audio_track_path(1, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn a_place_from_earlier_keeps_its_time_and_never_beats_a_newer_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(tmp.path()).unwrap();
+        let id = lib
+            .insert_book(
+                &BookMetadata::default(),
+                Format::Audio,
+                Path::new("/x"),
+                "h",
+                1,
+            )
+            .unwrap()
+            .id;
+        let place = |ms: i64| ReadingProgress {
+            location: format!("t:{ms}"),
+            fraction: 0.5,
+        };
+        // Whole seconds and fractions compare as times, not as text.
+        let at = 1_700_000_005_000;
+        assert!(lib.set_progress_at(id, &place(1), at, false).unwrap());
+        assert!(lib.set_progress_at(id, &place(2), at + 100, true).unwrap());
+        assert!(!lib.set_progress_at(id, &place(3), at, true).unwrap());
+        let b = lib.get_book(id).unwrap();
+        assert_eq!(b.progress.unwrap().location, "t:2");
+        assert_eq!(b.last_opened_at.as_deref(), Some("2023-11-14T22:13:25.1Z"));
+        assert_eq!(b.finished_at, b.last_opened_at);
+
+        // A time in the future counts as now.
+        assert!(lib
+            .set_progress_at(id, &place(4), wall_ms() + 9_000_000, false)
+            .unwrap());
+        lib.set_progress(id, &place(5)).unwrap();
+        let opened = lib.get_book(id).unwrap().last_opened_at.unwrap();
+        assert!(rfc3339_ms(&opened).unwrap() <= wall_ms());
+        assert!(!lib.set_progress_at(id, &place(6), at, false).unwrap());
+        assert!(lib.set_progress_at(id + 1, &place(6), at, false).is_err());
+    }
+
+    #[test]
+    fn inside() {
+        let root = Path::new("/lib");
+        assert!(is_inside(Path::new("/lib/books/1/a"), root));
+        assert!(!is_inside(Path::new("/lib/../etc/a"), root));
+        assert!(!is_inside(Path::new("/library/a"), root));
+        assert!(!is_inside(root, root));
     }
 
     #[test]

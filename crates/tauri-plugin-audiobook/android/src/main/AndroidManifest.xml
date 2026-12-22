@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+    <application>
+        <!--
+          Its own process: when the app is swiped away or closed with Back, tao
+          ends the app's process with exit(), which would cut playback off.
+
+          Not exported, unlike in Media3's own examples: that would let any app
+          press its buttons. AudiobookService explains why the system still can.
+        -->
+        <service
+            android:name="app.library.audiobook.AudiobookService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback"
+            android:process=":audiobook">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+
+        <!-- Lets a headset's play button go on with the last book. Only the system sends it. -->
+        <receiver
+            android:name="app.library.audiobook.ResumeReceiver"
+            android:exported="false"
+            android:process=":audiobook">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>
