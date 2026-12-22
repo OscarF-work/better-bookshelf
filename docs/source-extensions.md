@@ -158,6 +158,8 @@ A rule is a CSS selector, optionally followed by `@` and an attribute name:
   For `srcset`, the first address in the list is used.
 - `"@href"`: an attribute of the result element itself, for sites where each result is
   one `<a>` element.
+- `"guid @text"`: the element's text, for a link or cover. XML feeds often hold an address
+  as text (`<guid>https://…</guid>`) instead of in an attribute.
 - `cover` reads `src`, and `link`, `downloads` and `next` read `href`, unless you name
   another attribute. Other rules read text.
 
@@ -180,6 +182,18 @@ The app works out each download's format from, in order: the link's `type` attri
 `1342.epub3.images`, `book.kepub.epub`, `book.fb2.zip`), and the link's text ("Download
 EPUB"). Links whose format it can't tell are shown as "Format not supported". When a book
 has several downloads, EPUB is offered first.
+
+Audiobooks work too (since 0.7.1): a single audio file such as `.m4b` or `.mp3`, or a `.zip`
+of its chapters. When a book has one M4B, that is offered first. When it has several, they
+are parts of a long book, so the zip is offered first and the parts are numbered. Sites that
+only have a separate link for each chapter don't work well, because every link is added as its
+own book.
+
+### XML feeds
+
+`results` can also read an XML feed or API answer, such as RSS. Use the element names as
+selectors (`"item": "channel > item"`) and `@text` for addresses. OPDS feeds should use
+`"kind": "opds"` instead.
 
 ### What web sources can't do
 
@@ -207,6 +221,16 @@ collections or archives that offer free downloads. Please respect each site's te
 
 See [`examples/standard-ebooks-web.json`](examples/standard-ebooks-web.json) and
 [`examples/gutenberg-web.json`](examples/gutenberg-web.json) for working examples.
+
+### Audiobook extensions
+
+These need 0.7.1 or later:
+
+| File | Site | Notes |
+|---|---|---|
+| [`librivox-audiobooks.json`](examples/librivox-audiobooks.json) | LibriVox | Searches titles, in every language. |
+| [`internet-archive-audiobooks.json`](examples/internet-archive-audiobooks.json) | Internet Archive | LibriVox's English recordings. Searches titles, authors and descriptions, and opens on the most downloaded. |
+| [`storynory-audiobooks.json`](examples/storynory-audiobooks.json) | Storynory | Children's stories, one MP3 each. |
 
 ## Safety rules the app enforces
 

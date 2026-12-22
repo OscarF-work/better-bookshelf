@@ -1,0 +1,24 @@
+{
+  "id": "librivox-audiobooks",
+  "name": "LibriVox",
+  "description": "Free public-domain audiobooks read by volunteers. Search by title.",
+  "version": "1",
+  "homepage": "https://librivox.org",
+  "kind": "web",
+  "search": "https://librivox.org/api/feed/audiobooks/?title={searchTerms}&extended=1&coverart=1&limit=50",
+  "results": {
+    "item": "books > book:has(url_librivox:not(:empty))",
+    "title": "title",
+    "authors": "authors last_name",
+    "summary": "description",
+    "cover": "coverart_thumbnail @text",
+    "link": "url_librivox @text"
+  },
+  "book": {
+    "title": ".content-wrap h1, .book-page h1",
+    "authors": ".book-page-author a",
+    "summary": ".description",
+    "cover": ".book-page-book-cover img",
+    "downloads": "a[href$='.m4b'], a.book-download-btn[href$='.zip']"
+  }
+}

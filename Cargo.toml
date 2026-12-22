@@ -4,7 +4,7 @@ members = ["crates/library-core", "crates/tauri-plugin-audiobook", "src-tauri"]
 
 [workspace.package]
 edition = "2021"
-version = "0.7.0"
+version = "0.7.1"
 license = "MIT"
 
 [workspace.dependencies]

@@ -192,7 +192,7 @@ function entryRow(entry) {
   const free = entry.acquisitions.filter(a => a.open)
   const best = free.find(a => a.format) ?? null
   const action = best
-    ? h('button', { class: 'primary', onclick: e => addBook(entry, best, e.currentTarget) }, `Add ${best.format.toUpperCase()}`)
+    ? h('button', { class: 'primary', onclick: e => addBook(entry, best, e.currentTarget) }, `Add ${formatLabel(best, free)}`)
     : entry.navigation
       ? h('button', { onclick: () => go({ kind: 'browse', url: entry.navigation }) }, entry.acquisitions.length ? 'Details' : 'Open')
       : entry.acquisitions.length
@@ -207,9 +207,19 @@ function entryRow(entry) {
       entry.summary ? h('p', { class: 'summary' }, entry.summary) : null,
       others.length ? h('div', { class: 'alt-formats' }, 'Also: ', ...others.map((a, i) => [
         i ? ', ' : '',
-        h('button', { class: 'link', onclick: e => addBook(entry, a, e.currentTarget) }, a.format.toUpperCase()),
+        h('button', { class: 'link', onclick: e => addBook(entry, a, e.currentTarget) }, formatLabel(a, free)),
       ])) : null),
     h('div', { class: 'src-action' }, action))
+}
+
+// Audiobooks come as one M4B, a zip of MP3s, or a single file. A long book's
+// M4B can be split into parts, which are numbered so they can be told apart.
+function formatLabel(acq, all) {
+  if (acq.format !== 'audio') return acq.format.toUpperCase()
+  if (acq.mime === 'application/zip') return 'MP3 zip'
+  if (acq.mime !== 'audio/mp4') return 'MP3'
+  const parts = all.filter(a => a.mime === 'audio/mp4')
+  return parts.length > 1 ? `M4B part ${parts.indexOf(acq) + 1}` : 'M4B'
 }
 
 async function addBook(entry, acq, btn) {

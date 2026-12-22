@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:creativeCommons="http://backend.userland.com/creativeCommonsRssModule" xmlns:media="http://search.yahoo.com/mrss/">
+  <channel>
+    <link>https://archive.org/</link>
+    <title>Internet Archive</title>
+    <description>The most recent additions to the Internet Archive collections.  This RSS feed is generated dynamically</description>
+    <webMaster>info@archive.org (Info Box)</webMaster>
+    <pubDate>Tue, 22 Dec 2026 15:44:20 GMT</pubDate>
+    <image>
+      <url>https://archive.org/images/glogo.png</url>
+      <title>Internet Archive</title>
+      <link>https://archive.org/</link>
+    </image>
+    <item>
+      <title>The Adventures of Sherlock Holmes</title>
+      <media:title>The Adventures of Sherlock Holmes</media:title>
+      <description>&lt;img width="160" style="padding-right:3px;float:left;" src="https://archive.org/services/get-item-image.php?identifier=adventures_holmes&amp;mediatype=audio&amp;collection=librivoxaudio"/&gt;&lt;p&gt;Librivox recording of the Adventures of Sherlock Holmes. The Adventures of Sherlock Holmes is a collection of twelve stories by Arthur Conan Doyle, featuring his famous detective. They were originally published in the Strand Magazine from July 1891 to June 1892....&lt;/p&gt;&lt;p&gt;This item has files of the following types: 128kbps M3U, 64Kbps MP3, 64kbps M3U, Abbyy GZ, Archive BitTorrent, Audiobook, BitTorrent, Columbia Peaks, Content Addressable aRchive, Content Addressable aRchive Log, Content Addressable aRchive Trigger, DjVuTXT, Djvu XML, Essentia High GZ, Essentia Low GZ, Item Tile, JPEG, JPEG Thumb, JSON, Metadata, OCR Page Index, OCR Search Text, Ogg Vorbis, PNG, Page Numbers JSON, Scandata, Single Page Processed JP2 ZIP, Spectrogram, Storj Upload Log, Storj Upload Trigger, Text PDF, VBR MP3, ZIP, chOCR, hOCR&lt;/p&gt;</description>
+      <link>https://archive.org/details/adventures_holmes</link>
+      <guid>https://archive.org/details/adventures_holmes</guid>
+      <pubDate>Sat, 10 Mar 2007 13:17:53 GMT</pubDate>
+      <creativeCommons:license>http://creativecommons.org/licenses/publicdomain/</creativeCommons:license>
+      <category>audio/librivoxaudio</category>
+      <media:group>
+        <media:content url="https://archive.org/download/adventures_holmes/format=64Kbps+MP3&amp;ignore=x.mp3" type="audio/mpeg" medium="audio" expression="full" isDefault="true" bitrate="64"/>
+        <media:content url="https://archive.org/download/adventures_holmes/format=VBR+MP3&amp;ignore=x.mp3" type="audio/mpeg" medium="audio" expression="full" bitrate="128"/>
+      </media:group>
+      <enclosure url="https://archive.org/download/adventures_holmes/format=64Kbps+MP3&amp;ignore=x.mp3" type="audio/mpeg" length="111111"/>
+      <media:keywords>librivox, audiobook, literature, Holmes, adventure, Doyle</media:keywords>
+    </item>
+    <item>
+      <title>The Adventures of Sherlock Holmes</title>
+      <media:title>The Adventures of Sherlock Holmes</media:title>
+      <description>&lt;img width="160" style="padding-right:3px;float:left;" src="https://archive.org/services/get-item-image.php?identifier=adventures_sherlockholmes_1007_librivox&amp;mediatype=audio&amp;collection=librivoxaudio"/&gt;&lt;p&gt;LibriVox recording of The Adventures of Sherlock Holmes, by Sir Arthur Conan Doyle. Read by Mark F. Smith. Dr. Watson chronicles here some of the more interesting detective cases that he and his good friend, Mr....&lt;/p&gt;&lt;p&gt;This item has files of the following types: 64Kbps MP3, Archive BitTorrent, Audiobook, BitTorrent, DjVuTXT, Djvu XML, Essentia High GZ, Essentia Low GZ, Item Tile, JPEG, JPEG Thumb, JSON, Metadata, OCR Page Index, OCR Search Text, Ogg Vorbis, PNG, Page Numbers JSON, Scandata, Single Page Processed JP2 ZIP, Spectrogram, Storj Upload Log, Storj Upload Trigger, Text PDF, VBR MP3, chOCR, hOCR&lt;/p&gt;</description>
+      <link>https://archive.org/details/adventures_sherlockholmes_1007_librivox</link>
+      <guid>https://archive.org/details/adventures_sherlockholmes_1007_librivox</guid>
+      <pubDate>Sat, 31 Jul 2010 13:30:29 GMT</pubDate>
+      <creativeCommons:license>http://creativecommons.org/licenses/publicdomain/</creativeCommons:license>
+      <category>audio/librivoxaudio</category>
+      <media:group>
+        <media:content url="https://archive.org/download/adventures_sherlockholmes_1007_librivox/format=64Kbps+MP3&amp;ignore=x.mp3" type="audio/mpeg" medium="audio" expression="full" isDefault="true" bitrate="64"/>
+        <media:content url="https://archive.org/download/adventures_sherlockholmes_1007_librivox/format=VBR+MP3&amp;ignore=x.mp3" type="audio/mpeg" medium="audio" expression="full" bitrate="128"/>
+      </media:group>
+      <enclosure url="https://archive.org/download/adventures_sherlockholmes_1007_librivox/format=64Kbps+MP3&amp;ignore=x.mp3" type="audio/mpeg" length="111111"/>
+      <media:keywords>librivox, audiobook, doyle, mystery, sherlock holmes, literature, adventure</media:keywords>
+    </item>
+    <item>
+      <title>The Adventures of Sherlock Holmes (Version 2)</title>
+      <media:title>The Adventures of Sherlock Holmes (Version 2)</media:title>
+      <description>&lt;img width="160" style="padding-right:3px;float:left;" src="https://archive.org/services/get-item-image.php?identifier=adventures_sherlock_holmes_rg_librivox&amp;mediatype=audio&amp;collection=librivoxaudio"/&gt;&lt;p&gt;LibriVox recording of The Adventures of Sherlock Holmes , by Sir Arthur Conan Doyle. Read by Ruth Golding . A collection of twelve short stories featuring Conan Doyle's legendary detective, originally published as single stories in Strand Magazine and subsequently collected into a single volume....&lt;/p&gt;&lt;p&gt;This item has files of the following types: 64Kbps MP3, Archive BitTorrent, Audiobook, DjVuTXT, Djvu XML, Essentia High GZ, Essentia Low GZ, Item Tile, JPEG, JPEG Thumb, JSON, Metadata, OCR Page Index, OCR Search Text, Ogg Vorbis, PNG, Page Numbers JSON, Scandata, Single Page Processed JP2 ZIP, Spectrogram, Storj Upload Log, Storj Upload Trigger, Text PDF, VBR MP3, chOCR, hOCR&lt;/p&gt;</description>
+      <link>https://archive.org/details/adventures_sherlock_holmes_rg_librivox</link>
+      <guid>https://archive.org/details/adventures_sherlock_holmes_rg_librivox</guid>
+      <pubDate>Thu, 15 Jul 2010 10:29:48 GMT</pubDate>
+      <creativeCommons:license>http://creativecommons.org/licenses/publicdomain/</creativeCommons:license>
+      <category>audio/librivoxaudio</category>
+      <media:group>
+        <media:content url="https://archive.org/download/adventures_sherlock_holmes_rg_librivox/format=64Kbps+MP3&amp;ignore=x.mp3" type="audio/mpeg" medium="audio" expression="full" isDefault="true" bitrate="64"/>
+        <media:content url="https://archive.org/download/adventures_sherlock_holmes_rg_librivox/format=VBR+MP3&amp;ignore=x.mp3" type="audio/mpeg" medium="audio" expression="full" bitrate="128"/>
+      </media:group>
+      <enclosure url="https://archive.org/download/adventures_sherlock_holmes_rg_librivox/format=64Kbps+MP3&amp;ignore=x.mp3" type="audio/mpeg" length="111111"/>
+      <media:keywords>librivox, audio book, mystery, sherlock holmes, crime, detective, short stories</media:keywords>
+    </item>
+    
+  </channel>
+</rss>
