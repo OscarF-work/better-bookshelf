@@ -1,19 +1,22 @@
 //! Tauri shell: exposes the library core to the web UI as commands.
 
+#[cfg(target_os = "linux")]
+mod audio_server;
 mod sync;
 mod updates;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use library_core::db::{BookQuery, MetadataPatch};
-use library_core::import::{import_file, scan_folder, ImportOutcome};
+use library_core::formats::audio::AUDIO_EXTENSIONS;
+use library_core::import::{ImportOutcome, ImportProgress, Origin};
 use library_core::sources::{Feed, SourceInfo, SourceRegistry};
+use library_core::staging::Staging;
 use library_core::{
-    Annotation, AnnotationInput, Book, Library, ReadingProgress, SeriesAssign, Shelf,
+    Annotation, AnnotationInput, AudioInfo, Book, Library, ReadingProgress, SeriesAssign, Shelf,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 struct AppState {
@@ -22,6 +25,9 @@ struct AppState {
     /// the UI to pick it up with `take_pending_open`.
     pending_open: Mutex<Option<i64>>,
     sources: SourceRegistry,
+    /// Streams audiobook tracks to the webview. Started when first needed.
+    #[cfg(target_os = "linux")]
+    audio_server: std::sync::OnceLock<Option<audio_server::AudioServer>>,
 }
 
 /// Errors cross the IPC boundary as plain strings.
@@ -38,17 +44,12 @@ fn lock(state: &AppState) -> CmdResult<std::sync::MutexGuard<'_, Library>> {
         .map_err(|_| "library lock poisoned".to_string())
 }
 
-#[derive(Serialize, Clone)]
-struct ImportProgress {
-    done: usize,
-    total: usize,
-    title: Option<String>,
-}
-
 #[derive(Serialize)]
 struct LibraryInfo {
     root: String,
+    /// Everything the import dialog accepts, audio included.
     extensions: Vec<&'static str>,
+    audio_extensions: Vec<&'static str>,
 }
 
 #[tauri::command]
@@ -57,6 +58,7 @@ fn library_info(state: State<AppState>) -> CmdResult<LibraryInfo> {
     Ok(LibraryInfo {
         root: lib.root().to_string_lossy().into_owned(),
         extensions: library_core::Format::import_extensions(),
+        audio_extensions: AUDIO_EXTENSIONS.to_vec(),
     })
 }
 
@@ -70,6 +72,41 @@ fn list_books(state: State<AppState>, query: Option<BookQuery>) -> CmdResult<Vec
 #[tauri::command]
 fn get_book(state: State<AppState>, id: i64) -> CmdResult<Book> {
     lock(&state)?.get_book(id).map_err(err)
+}
+
+/// Tracks and chapters of an audiobook, for the player.
+#[tauri::command]
+fn audio_info(app: AppHandle, id: i64) -> CmdResult<AudioInfo> {
+    let state = app.state::<AppState>();
+    #[allow(unused_mut)]
+    let mut info = lock(&state)?.audio_info(id).map_err(err)?;
+    // WebKitGTK plays media through GStreamer, which can't read Tauri's
+    // asset:// URLs, so on Linux tracks come over HTTP from this process.
+    #[cfg(target_os = "linux")]
+    if let Some(server) = audio_server(&app) {
+        for t in &mut info.tracks {
+            t.url = Some(server.url(id, t.index));
+        }
+    }
+    Ok(info)
+}
+
+#[cfg(target_os = "linux")]
+fn audio_server(app: &AppHandle) -> Option<&audio_server::AudioServer> {
+    app.state::<AppState>()
+        .inner()
+        .audio_server
+        .get_or_init(|| {
+            let app = app.clone();
+            audio_server::AudioServer::start(move |book, index| {
+                let state = app.state::<AppState>();
+                let lib = state.library.lock().ok()?;
+                lib.audio_track_path(book, index).ok()?
+            })
+            .map_err(|e| tracing::warn!("could not start the audio server: {e}"))
+            .ok()
+        })
+        .as_ref()
 }
 
 #[tauri::command]
@@ -294,7 +331,7 @@ fn open_launch_files(app: &AppHandle) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        let outcomes = match run_import(&app, &files) {
+        let outcomes = match run_import(&app, &files, Origin::User) {
             Ok(o) => o,
             Err(e) => {
                 tracing::warn!("importing launch files failed: {e}");
@@ -318,19 +355,13 @@ fn open_launch_files(app: &AppHandle) {
     });
 }
 
-/// Import files and/or folders given as filesystem paths (desktop).
+/// Import files and/or folders given as filesystem paths (desktop). Audio
+/// files are grouped into audiobooks.
 #[tauri::command]
 async fn import_paths(app: AppHandle, paths: Vec<String>) -> CmdResult<Vec<ImportOutcome>> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut files: Vec<PathBuf> = Vec::new();
-        for p in paths.into_iter().map(PathBuf::from) {
-            if p.is_dir() {
-                files.extend(scan_folder(&p));
-            } else {
-                files.push(p);
-            }
-        }
-        run_import(&app, &files)
+        let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+        run_import(&app, &paths, Origin::User)
     })
     .await
     .map_err(err)?
@@ -343,47 +374,111 @@ async fn import_paths(app: AppHandle, paths: Vec<String>) -> CmdResult<Vec<Impor
 /// name the UI derived from the URI; it only feeds the temp file name.
 #[tauri::command]
 async fn import_uri(app: AppHandle, uri: String, name: String) -> CmdResult<ImportOutcome> {
-    use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
-    if !uri.starts_with("content://") {
-        return Err(format!("not a content URI: {uri}"));
-    }
     tauri::async_runtime::spawn_blocking(move || {
-        // A fresh directory per call so concurrent imports of same-named files don't collide.
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-        let dir = app
-            .path()
-            .app_cache_dir()
-            .map_err(err)?
-            .join("import")
-            .join(format!(
-                "{}-{}",
-                std::process::id(),
-                COUNTER.fetch_add(1, Ordering::Relaxed)
-            ));
-        std::fs::create_dir_all(&dir).map_err(err)?;
-        let tmp = dir.join(temp_file_name(&name));
-        let copy = || -> std::io::Result<()> {
-            let path: FilePath = uri.parse().map_err(std::io::Error::other)?;
-            let mut opts = OpenOptions::new();
-            opts.read(true);
-            let mut src = app.fs().open(path, opts)?;
-            let mut dst = std::fs::File::create(&tmp)?;
-            const MAX: u64 = 1024 * 1024 * 1024;
-            use std::io::Read;
-            let n = std::io::copy(&mut src.by_ref().take(MAX + 1), &mut dst)?;
-            if n > MAX {
-                return Err(std::io::Error::other("the file is larger than 1 GB"));
-            }
-            Ok(())
-        };
-        let result = copy()
-            .map_err(err)
-            .and_then(|()| run_import(&app, std::slice::from_ref(&tmp)));
-        let _ = std::fs::remove_dir_all(&dir);
-        result?.pop().ok_or_else(|| "nothing imported".to_string())
+        let outcomes = import_uris(&app, &[UriItem { uri, name }])?;
+        first_outcome(outcomes)
     })
     .await
     .map_err(err)?
+}
+
+/// A file picked on Android: its content:// URI and display name.
+#[derive(Deserialize)]
+struct UriItem {
+    uri: String,
+    name: String,
+}
+
+/// Import several picked files at once, so the tracks of an audiobook end up
+/// in one book.
+#[tauri::command]
+async fn import_audio_uris(app: AppHandle, items: Vec<UriItem>) -> CmdResult<Vec<ImportOutcome>> {
+    tauri::async_runtime::spawn_blocking(move || import_uris(&app, &items))
+        .await
+        .map_err(err)?
+}
+
+/// A zip can hold several books where the caller expects one: prefer one that
+/// was added.
+fn first_outcome(mut v: Vec<ImportOutcome>) -> CmdResult<ImportOutcome> {
+    if v.is_empty() {
+        return Err("nothing imported".to_string());
+    }
+    let i = v
+        .iter()
+        .position(|o| matches!(o, ImportOutcome::Added { .. }))
+        .unwrap_or(0);
+    Ok(v.swap_remove(i))
+}
+
+fn import_uris(app: &AppHandle, items: &[UriItem]) -> CmdResult<Vec<ImportOutcome>> {
+    // Inside the library folder: audiobooks are big, and from here the copies
+    // can be moved into place instead of being copied again.
+    let staging = scratch(app)?;
+    let mut files: Vec<PathBuf> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if items.len() > 1 {
+            let _ = app.emit(
+                "import-progress",
+                ImportProgress {
+                    done: i,
+                    total: items.len(),
+                    title: Some(item.name.clone()),
+                    fraction: None,
+                },
+            );
+        }
+        let tmp = unused_name(staging.path(), &temp_file_name(&item.name));
+        // Without all its tracks the book would have a hole in it.
+        copy_uri(app, &item.uri, &tmp).map_err(|e| format!("{}: {e}", item.name))?;
+        files.push(tmp);
+    }
+    run_import(app, &files, Origin::Temporary)
+}
+
+fn scratch(app: &AppHandle) -> CmdResult<Staging> {
+    let root = lock(&app.state::<AppState>())?.root().to_path_buf();
+    Staging::new(&root).map_err(err)
+}
+
+/// `name` in `dir`, or "name (2)" and so on if it's taken.
+fn unused_name(dir: &std::path::Path, name: &str) -> PathBuf {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) => (s, format!(".{e}")),
+        None => (name, String::new()),
+    };
+    let mut path = dir.join(name);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    path
+}
+
+fn copy_uri(app: &AppHandle, uri: &str, dest: &std::path::Path) -> std::io::Result<()> {
+    use std::io::{Error, Read};
+    use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
+    if !uri.starts_with("content://") {
+        return Err(Error::other(format!("not a content URI: {uri}")));
+    }
+    let path: FilePath = uri.parse().map_err(Error::other)?;
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    let mut src = app.fs().open(path, opts)?;
+    let mut dst = std::fs::File::create(dest)?;
+    let mut head = Vec::new();
+    (&mut src).take(12).read_to_end(&mut head)?;
+    let max = library_core::import::max_incoming_size(&head);
+    let mut body = head.as_slice().chain(src);
+    let n = std::io::copy(&mut (&mut body).take(max + 1), &mut dst)?;
+    if n > max {
+        return Err(Error::other(format!(
+            "the file is larger than {} GB",
+            max >> 30
+        )));
+    }
+    Ok(())
 }
 
 /// Sanitize the stem and extension separately, so truncating a long name
@@ -413,48 +508,22 @@ fn temp_file_name(name: &str) -> String {
     }
 }
 
-fn run_import(app: &AppHandle, files: &[PathBuf]) -> CmdResult<Vec<ImportOutcome>> {
+/// Import without blocking the rest of the app: the library is only locked
+/// for moments. Synchronous commands run on the main thread, and would freeze
+/// the window while waiting for it.
+fn run_import(app: &AppHandle, paths: &[PathBuf], origin: Origin) -> CmdResult<Vec<ImportOutcome>> {
     let state = app.state::<AppState>();
-    let total = files.len();
-    let mut out = Vec::with_capacity(total);
-    for (i, f) in files.iter().enumerate() {
-        // Lock per file, not for the whole batch: synchronous commands run on
-        // the main thread and would freeze the UI while waiting for the lock.
-        let o = import_file(&mut *lock(&state)?, f);
-        let title = match &o {
-            ImportOutcome::Added { book } => Some(book.title.clone()),
-            _ => None,
-        };
-        let _ = app.emit(
-            "import-progress",
-            ImportProgress {
-                done: i + 1,
-                total,
-                title,
-            },
-        );
-        out.push(o);
-    }
-    Ok(out)
+    Ok(library_core::import::import_paths(
+        &state.library,
+        paths,
+        origin,
+        |p| {
+            let _ = app.emit("import-progress", p);
+        },
+    ))
 }
 
 // ---------- Book sources ----------
-
-fn fresh_temp_dir(app: &AppHandle, kind: &str) -> CmdResult<PathBuf> {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(err)?
-        .join(kind)
-        .join(format!(
-            "{}-{}",
-            std::process::id(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-    std::fs::create_dir_all(&dir).map_err(err)?;
-    Ok(dir)
-}
 
 #[tauri::command]
 fn sources_list(state: State<AppState>) -> Vec<SourceInfo> {
@@ -577,15 +646,13 @@ async fn source_download(
     mime: String,
 ) -> CmdResult<ImportOutcome> {
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = fresh_temp_dir(&app, "downloads")?;
-        let result = app
+        let dir = scratch(&app)?;
+        let path = app
             .state::<AppState>()
             .sources
-            .download(&id, &url, &title, &mime, &dir)
-            .map_err(err)
-            .and_then(|path| run_import(&app, std::slice::from_ref(&path)));
-        let _ = std::fs::remove_dir_all(&dir);
-        result?.pop().ok_or_else(|| "nothing imported".to_string())
+            .download(&id, &url, &title, &mime, dir.path())
+            .map_err(err)?;
+        first_outcome(run_import(&app, &[path], Origin::Temporary)?)
     })
     .await
     .map_err(err)?
@@ -597,6 +664,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_audiobook::init())
         .setup(|app| {
             let root = app.path().app_data_dir()?.join("Library");
             let library = Library::open(&root)?;
@@ -610,6 +678,8 @@ pub fn run() {
                 library: Mutex::new(library),
                 pending_open: Mutex::new(None),
                 sources,
+                #[cfg(target_os = "linux")]
+                audio_server: Default::default(),
             });
             app.manage(sync::SyncState::load(app.handle()));
             #[cfg(desktop)]
@@ -620,6 +690,7 @@ pub fn run() {
             library_info,
             list_books,
             get_book,
+            audio_info,
             update_metadata,
             delete_book,
             set_progress,
@@ -643,6 +714,7 @@ pub fn run() {
             books_delete,
             import_paths,
             import_uri,
+            import_audio_uris,
             sources_list,
             source_save_settings,
             source_add_catalog,

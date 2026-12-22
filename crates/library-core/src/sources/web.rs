@@ -463,6 +463,7 @@ fn mime_for(f: Format) -> &'static str {
         Format::Cbz => "application/vnd.comicbook+zip",
         Format::Cbr => "application/vnd.comicbook-rar",
         Format::Txt => "text/plain",
+        Format::Audio => "audio/mpeg",
     }
 }
 

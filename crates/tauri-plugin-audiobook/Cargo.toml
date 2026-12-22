@@ -1,0 +1,18 @@
+[package]
+name = "tauri-plugin-audiobook"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Background audiobook playback for the Android app"
+links = "tauri-plugin-audiobook"
+
+[dependencies]
+serde.workspace = true
+tauri = { version = "2" }
+thiserror.workspace = true
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }
+
+[dev-dependencies]
+serde_json.workspace = true

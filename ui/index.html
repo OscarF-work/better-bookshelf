@@ -17,7 +17,7 @@
       <nav id="shelves">
         <button class="shelf active" data-shelf="home">Home</button>
         <button class="shelf" data-shelf="all">All books</button>
-        <button class="shelf" data-shelf="reading">Continue reading</button>
+        <button class="shelf" data-shelf="reading">In progress</button>
         <button class="shelf" data-shelf="series" hidden><span>Series</span><span class="count"></span></button>
         <button class="shelf" data-shelf="finished" data-drop="finished" hidden><span>Finished</span><span class="count"></span></button>
         <button class="shelf" data-shelf="hidden" data-drop="hidden" hidden><span>Hidden</span><span class="count"></span></button>
@@ -48,7 +48,7 @@
         <input id="search" type="search" placeholder="Search title, author, series, tag…" autocomplete="off" />
         <select id="sort" aria-label="Sort">
           <option value="recently_added">Recently added</option>
-          <option value="recently_opened">Recently read</option>
+          <option value="recently_opened">Recently opened</option>
           <option value="title">Title</option>
           <option value="author">Author</option>
         </select>
@@ -83,11 +83,19 @@
         <section id="books" class="grid"></section>
       <div id="empty" hidden>
         <h2>Your shelves are empty</h2>
-        <p>Add EPUB, PDF, MOBI, AZW3, FB2, CBZ or TXT files, or drop them onto this window.</p>
+        <p>Add EPUB, PDF, MOBI, AZW3, FB2, CBZ or TXT files, or drop them onto this window. For audiobooks, add M4B, MP3 and other audio files, or a zip of them.</p>
         <button id="empty-import" class="primary">Add books</button>
       </div>
       </div>
       <section id="sources-view" hidden></section>
+      <section id="mini-player" aria-label="Audiobook" hidden>
+        <div class="mini-track" aria-hidden="true"><i id="mini-bar"></i></div>
+        <button id="mini-open"><span id="mini-cover"></span><span class="mini-meta"><span id="mini-title"></span><span id="mini-sub"></span></span></button>
+        <button id="mini-back" class="icon-btn"></button>
+        <button id="mini-play" class="icon-btn pp" aria-label="Play"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="pause" d="M7 4.5v11M13 4.5v11"/><path class="play" d="M6.5 4.2 15.5 10l-9 5.8z"/></svg></button>
+        <button id="mini-fwd" class="icon-btn only-wide"></button>
+        <button id="mini-close" class="icon-btn" aria-label="Stop listening" title="Stop listening"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
+      </section>
     </main>
 
     <aside id="details" hidden>
@@ -103,6 +111,7 @@
       <button id="reader-toc-btn" class="icon-btn" aria-label="Contents" title="Contents (T)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h8"/></svg></button>
       <button id="reader-notes-btn" class="icon-btn" aria-label="Highlights and bookmarks" title="Highlights and bookmarks (N)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h8M4 8.5h6M4 12.5h4"/><path d="m11 15.5 5.2-5.2a1.4 1.4 0 0 0-2-2L9 13.5l-.5 2.5z"/></svg></button>
       <div id="reader-title"></div>
+      <button id="reader-audio-btn" class="icon-btn" hidden></button>
       <button id="reader-tts-btn" class="icon-btn" aria-label="Read aloud" title="Read aloud (R)" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 8h3l4-3.5v11l-4-3.5h-3z"/><path d="M13.5 7.2a4 4 0 0 1 0 5.6M15.6 5a7 7 0 0 1 0 10"/></svg></button>
       <button id="reader-bookmark-btn" class="icon-btn" aria-label="Bookmark this page" aria-pressed="false" title="Bookmark this page (B)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3h8v14l-4-3-4 3z"/></svg></button>
       <button id="reader-search-btn" class="icon-btn" aria-label="Search in book" title="Search (/)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M8.5 14a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM12.5 12.5 17 17"/></svg></button>
@@ -250,6 +259,68 @@
         <p class="small muted">Select text to highlight it, add a note, copy it or look it up. Click or tap the middle of the page to hide the bars.</p>
         <div class="modal-actions"><button id="help-close" class="primary">Done</button></div>
       </div>
+    </div>
+  </div>
+
+  <!-- Audiobook player -->
+  <div id="player-view" class="view" role="region" aria-label="Audiobook player" hidden>
+    <header id="player-bar">
+      <button id="pl-close" class="icon-btn" aria-label="Back to library" title="Library (Esc). The book keeps playing."><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4 6.5 10l6 6"/></svg></button>
+      <span class="spacer"></span>
+      <button id="pl-mark" class="icon-btn" aria-label="Bookmark this place" title="Bookmark this place (B)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3h8v14l-4-3-4 3z"/></svg></button>
+      <button id="pl-more" class="icon-btn" aria-label="More" title="More"><svg class="dots" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10h.01M10 10h.01M15 10h.01"/></svg></button>
+    </header>
+    <div id="player-body">
+      <div id="player-main">
+        <div id="pl-cover"></div>
+        <div class="pl-meta">
+          <h1 id="pl-title"></h1>
+          <p id="pl-author"></p>
+          <p id="pl-narrator"></p>
+        </div>
+        <div class="pl-place">
+          <p id="pl-chapter"></p>
+          <div id="pl-track">
+            <div id="pl-ticks" aria-hidden="true"></div>
+            <input id="pl-slider" type="range" min="0" max="1" step="any" value="0" aria-label="Place in the chapter" />
+          </div>
+          <div class="pl-times">
+            <span id="pl-elapsed">0:00</span>
+            <div class="pl-scope" role="group" aria-label="What the bar shows">
+              <button id="pl-scope-chapter">Chapter</button>
+              <button id="pl-scope-book">Whole book</button>
+            </div>
+            <span id="pl-remaining">-0:00</span>
+          </div>
+        </div>
+        <div id="pl-controls">
+          <button id="pl-prev" class="icon-btn" aria-label="Previous chapter" title="Previous chapter (Shift + ←)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 4.5v11M15 4.5 7.5 10l7.5 5.5z"/></svg></button>
+          <button id="pl-back" class="icon-btn"></button>
+          <button id="pl-play" class="pp" aria-label="Play"><svg viewBox="0 0 20 20" aria-hidden="true"><path class="pause" d="M7 4.5v11M13 4.5v11"/><path class="play" d="M6.5 4.2 15.5 10l-9 5.8z"/></svg></button>
+          <button id="pl-fwd" class="icon-btn"></button>
+          <button id="pl-next" class="icon-btn" aria-label="Next chapter" title="Next chapter (Shift + →)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M15 4.5v11M5 4.5l7.5 5.5L5 15.5z"/></svg></button>
+        </div>
+        <p id="pl-error" role="alert" hidden></p>
+        <p id="pl-overall"></p>
+        <div id="pl-tools">
+          <button id="pl-speed" title="Speed"><strong id="pl-speed-val">1×</strong><span>Speed</span></button>
+          <button id="pl-sleep" title="Sleep timer (S)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 11.6A6.6 6.6 0 0 1 8.4 4a6.6 6.6 0 1 0 7.6 7.6z"/></svg><span id="pl-sleep-val">Sleep</span></button>
+          <button id="pl-chapters-btn" class="pl-sheet-btn"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h12M4 10h12M4 15h8"/></svg><span>Chapters</span></button>
+          <button id="pl-marks-btn" class="pl-sheet-btn"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 3h8v14l-4-3-4 3z"/></svg><span>Bookmarks</span></button>
+        </div>
+      </div>
+      <div id="pl-side-scrim" hidden></div>
+      <aside id="pl-side" aria-label="Chapters and bookmarks">
+        <div class="pl-side-head">
+          <div id="pl-tabs" role="tablist" aria-label="Chapters and bookmarks">
+            <button id="pl-tab-chapters" role="tab" aria-controls="pl-pane-chapters">Chapters <span id="pl-count"></span></button>
+            <button id="pl-tab-marks" role="tab" aria-controls="pl-pane-marks">Bookmarks <span id="pl-marks-count"></span></button>
+          </div>
+          <button id="pl-side-close" class="icon-btn close-x" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
+        </div>
+        <div id="pl-pane-chapters" role="tabpanel" aria-labelledby="pl-tab-chapters"><div id="pl-chapters"></div></div>
+        <div id="pl-pane-marks" role="tabpanel" aria-labelledby="pl-tab-marks" hidden><div id="pl-marks"></div></div>
+      </aside>
     </div>
   </div>
 

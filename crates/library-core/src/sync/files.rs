@@ -2,6 +2,9 @@
 //! folder, once each (the name is the content's fingerprint, so a file never
 //! changes and never conflicts). A device downloads the books its other
 //! devices have and it doesn't, except ones the reader removed from it.
+//!
+//! Audiobooks are left out: they are far larger than ebooks, and uploads are
+//! sent whole from memory. Their place, bookmarks and details still sync.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -12,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use super::transport::Transport;
 use crate::db::Library;
 use crate::error::{Error, Result};
-use crate::import::{import_file, ImportOutcome};
+use crate::formats::audio::AUDIO_EXTENSIONS;
+use crate::import::{import_paths, ImportOutcome, Origin};
+use crate::Format;
 
 pub const BOOKS_DIR: &str = "books";
 
@@ -76,8 +81,11 @@ pub fn sync_files(
         .list(BOOKS_DIR)?
         .into_iter()
         .filter_map(|f| {
-            let stem = f.name.split_once('.')?.0;
-            hex64(stem).then(|| (stem.to_ascii_lowercase(), f.name.clone()))
+            let (stem, ext) = f.name.split_once('.')?;
+            let audio = Format::parse(ext) == Some(Format::Audio)
+                || AUDIO_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
+                || ext.eq_ignore_ascii_case("zip");
+            (hex64(stem) && !audio).then(|| (stem.to_ascii_lowercase(), f.name.clone()))
         })
         .collect();
 
@@ -85,9 +93,9 @@ pub fn sync_files(
     // devices know that aren't here and weren't removed here.
     let (local, wanted): (Vec<LocalBook>, Vec<(String, String)>) = {
         let l = lib.lock().map_err(|_| busy())?;
-        let mut stmt = l
-            .conn
-            .prepare("SELECT file_hash, path, title, format FROM books ORDER BY id")?;
+        let mut stmt = l.conn.prepare(
+            "SELECT file_hash, path, title, format FROM books WHERE format <> 'audio' ORDER BY id",
+        )?;
         let local = stmt
             .query_map([], |r| {
                 Ok((
@@ -129,7 +137,7 @@ pub fn sync_files(
             total: to_upload.len(),
             title: title.clone(),
         });
-        let ext = crate::Format::parse(format)
+        let ext = Format::parse(format)
             .map(|f| f.extension())
             .unwrap_or("bin");
         let res = std::fs::read(path)
@@ -167,10 +175,9 @@ pub fn sync_files(
             if !got.eq_ignore_ascii_case(hash) {
                 return Err(Error::Invalid("the downloaded file is damaged".into()));
             }
-            let mut l = lib.lock().map_err(|_| busy())?;
-            match import_file(&mut l, &file) {
-                ImportOutcome::Added { .. } | ImportOutcome::Duplicate { .. } => Ok(()),
-                ImportOutcome::Failed { error, .. } => Err(Error::Invalid(error)),
+            match import_paths(lib, std::slice::from_ref(&file), Origin::Temporary, |_| {}).pop() {
+                Some(ImportOutcome::Failed { error, .. }) => Err(Error::Invalid(error)),
+                _ => Ok(()),
             }
         })();
         let _ = std::fs::remove_file(&file);

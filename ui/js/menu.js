@@ -171,6 +171,14 @@ const ICONS = {
   stack: 'M4.5 7.5h9v9h-9zM7 5h9v9M9.5 2.5H18v9',
   folder: 'M3 6.5V15a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1H10L8.5 5H4a1 1 0 0 0-1 1.5z',
   up: 'M10 16V5M6 9l4-4 4 4',
+  headphones: 'M4 13v-2.5a6 6 0 0 1 12 0V13M4 12.2h1.8a.8.8 0 0 1 .8.8v3a.8.8 0 0 1-.8.8H5a1 1 0 0 1-1-1zM16 12.2h-1.8a.8.8 0 0 0-.8.8v3a.8.8 0 0 0 .8.8h.8a1 1 0 0 0 1-1z',
+  play: 'M6.5 4.2 15.5 10l-9 5.8z',
+  pause: 'M7 4.5v11M13 4.5v11',
+  bookmark: 'M6 3h8v14l-4-3-4 3z',
+  moon: 'M16 11.6A6.6 6.6 0 0 1 8.4 4a6.6 6.6 0 1 0 7.6 7.6z',
+  list: 'M4 5h12M4 10h12M4 15h8',
+  keys: 'M3 6h14v8H3zM6 9h.01M9 9h.01M12 9h.01M7 11.5h6',
+  restart: 'M4.5 5v3.5H8M4.8 8.2A6 6 0 1 1 4 11',
   down: 'M10 4v11M6 11l4 4 4-4',
 }
 
@@ -190,20 +198,25 @@ export function closeButton(onclick, cls = 'modal-close') {
   return h('button', { type: 'button', class: `icon-btn ${cls}`, 'aria-label': 'Close', title: 'Close', onclick }, icon('close'))
 }
 
-/** Ask for a line of text in an in-app dialog. Resolves to the text or null. */
-export function promptText({ title, label, value = '', placeholder = '', ok = 'Save', validate }) {
+/** Ask for a line of text (or, with `multiline`, a note) in an in-app dialog. Resolves to the text or null. */
+export function promptText({ title, label, value = '', placeholder = '', ok = 'Save', validate, multiline = false, allowEmpty = false }) {
   closeMenu()
   return new Promise(resolve => {
-    const input = h('input', { type: 'text', value, placeholder, 'aria-label': label ?? title, maxlength: 80, autocomplete: 'off' })
+    const input = multiline
+      ? h('textarea', { rows: 4, placeholder, 'aria-label': label ?? title }, value)
+      : h('input', { type: 'text', value, placeholder, 'aria-label': label ?? title, maxlength: 80, autocomplete: 'off' })
+    if (multiline) input.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit() } })
+    const restore = document.activeElement
     const msg = h('p', { class: 'small field-msg', 'aria-live': 'polite' })
     const done = v => {
       dlg.remove()
       document.removeEventListener('keydown', onKey, true)
+      if (restore?.isConnected) restore.focus?.({ preventScroll: true })
       resolve(v)
     }
     const submit = () => {
       const v = input.value.trim()
-      if (!v) { input.focus(); return }
+      if (!v && !allowEmpty) { input.focus(); return }
       const problem = validate?.(v)
       if (problem) { msg.textContent = problem; input.focus(); return }
       done(v)

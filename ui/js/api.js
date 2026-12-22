@@ -29,6 +29,11 @@ export const api = {
   deleteBooks: bookIds => invoke('books_delete', { bookIds }),
   importPaths: paths => invoke('import_paths', { paths }),
   importUri: (uri, name) => invoke('import_uri', { uri, name }),
+  importAudioUris: items => invoke('import_audio_uris', { items }),
+  audioInfo: id => invoke('audio_info', { id }),
+  /** A command of the native audiobook player (Android). */
+  audiobook: (cmd, args) => invoke(`plugin:audiobook|${cmd}`, args),
+  onAudiobookState: cb => T.core.addPluginListener('audiobook', 'state', cb),
   onImportProgress: cb => T.event.listen('import-progress', e => cb(e.payload)),
   takePendingOpen: () => invoke('take_pending_open'),
   onOpenBook: cb => T.event.listen('open-book', e => cb(e.payload)),
@@ -36,7 +41,7 @@ export const api = {
   fileUrl: path => T.core.convertFileSrc(path),
   pickFiles: extensions => T.dialog.open({
     multiple: true,
-    filters: extensions?.length ? [{ name: 'Books', extensions }] : undefined,
+    filters: extensions?.length ? [{ name: 'Books and audiobooks', extensions }] : undefined,
   }),
   pickFolder: () => T.dialog.open({ directory: true }),
   sources: () => invoke('sources_list'),

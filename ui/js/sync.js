@@ -6,6 +6,7 @@ import { api, isAndroid } from './api.js'
 import { $, h, toast, pct } from './util.js'
 import { currentBookId, goToLocation } from './reader.js'
 import { closeButton } from './menu.js'
+import { loadedAudioId, audioMoved, audioSynced } from './player.js'
 
 const EVERY = 5 * 60 * 1000
 const MIN_GAP = 45 * 1000
@@ -63,6 +64,7 @@ function onDone(report) {
   loadStatus()
   const f = report.files
   if (report.received > 0 || f?.downloaded > 0) onChanged()
+  if (report.received > 0) audioSynced()
   if (f?.downloaded > 0) toast(`Added ${f.downloaded === 1 ? 'a book' : `${f.downloaded} books`} from your other devices.`)
   if (f?.failed?.length) {
     console.warn('book file sync', f.failed)
@@ -70,7 +72,8 @@ function onDone(report) {
   }
   const open = currentBookId()
   for (const m of report.progress_moves) {
-    if (m.book_id === open) {
+    if (m.book_id === loadedAudioId()) audioMoved(m)
+    else if (m.book_id === open) {
       if (m.to_location) {
         toast(`You read further on ${m.device}: ${pct(m.to)}.`, 9000, { label: 'Go there', run: () => goToLocation(m.to_location, m.to) })
       }
@@ -141,8 +144,8 @@ function connectedView(redraw, close) {
     h('p', { class: 'field-label' }, 'Other devices'),
     others,
     h('label', { class: 'row sync-books' }, books, h('span', {}, 'Also sync book files',
-      h('small', {}, 'Books you add on one device appear on the others. Uses space in your storage; books you remove from this device are not downloaded again.'))),
-    h('p', { class: 'muted small' }, 'Synced: reading position, highlights, notes, bookmarks, shelves, series, finished and hidden books, and edited book details. Removing a book from one device leaves it on the others.'),
+      h('small', {}, 'Books you add on one device appear on the others. Uses space in your storage; books you remove from this device are not downloaded again. Audiobooks are too large to copy this way: add their files on each device, and your place in them still syncs.'))),
+    h('p', { class: 'muted small' }, 'Synced: your place in books and audiobooks, highlights, notes, bookmarks, shelves, series, finished and hidden books, and edited book details. Removing a book from one device leaves it on the others.'),
     h('div', { class: 'modal-actions' },
       h('button', {
         class: 'danger-link',

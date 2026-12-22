@@ -1,0 +1,18 @@
+"$schema" = "schemas/schema.json"
+
+[default]
+description = "Allows playing audiobooks, reading back saved positions and listening for state changes."
+permissions = [
+  "allow-load",
+  "allow-play",
+  "allow-pause",
+  "allow-stop",
+  "allow-seek",
+  "allow-set-speed",
+  "allow-set-sleep",
+  "allow-get-state",
+  "allow-saved-positions",
+  "allow-clear-saved",
+  "allow-register-listener",
+  "allow-remove-listener",
+]

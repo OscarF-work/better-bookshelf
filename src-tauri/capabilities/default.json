@@ -10,6 +10,7 @@
     "core:window:allow-set-fullscreen",
     "core:window:allow-is-fullscreen",
     "dialog:allow-ask",
-    "dialog:allow-message"
+    "dialog:allow-message",
+    "audiobook:default"
   ]
 }

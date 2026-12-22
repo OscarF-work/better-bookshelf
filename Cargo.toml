@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
-members = ["crates/library-core", "src-tauri"]
+members = ["crates/library-core", "crates/tauri-plugin-audiobook", "src-tauri"]
 
 [workspace.package]
 edition = "2021"
-version = "0.6.2"
+version = "0.7.0"
 license = "MIT"
 
 [workspace.dependencies]

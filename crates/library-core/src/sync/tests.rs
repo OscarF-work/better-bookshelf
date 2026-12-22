@@ -482,3 +482,88 @@ fn book_files_travel_and_removed_books_stay_removed() {
     a.sync(&t);
     assert_eq!(a.notes(&hash), vec!["kept"]);
 }
+
+/// Same audiobook on two devices: the place and a bookmark travel. A third
+/// device without it syncs quietly, with book files on too.
+#[test]
+fn audiobook_place_and_bookmarks_travel_but_not_files() {
+    use crate::import::{import_file, ImportOutcome};
+    let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio/book.m4b");
+    let (c, t) = cloud();
+    let (a, b, other) = (device("Desktop"), device("Phone"), device("Tablet"));
+    for d in [&a, &b] {
+        let o = import_file(&mut d.lib.lock().unwrap(), &file);
+        assert!(matches!(o, ImportOutcome::Added { .. }), "{o:?}");
+    }
+    let book = a
+        .lib
+        .lock()
+        .unwrap()
+        .list_books(&BookQuery::default())
+        .unwrap()
+        .remove(0);
+    let hash = book.file_hash.as_str();
+    {
+        let lib = a.lib.lock().unwrap();
+        let place = ReadingProgress {
+            location: "t:1500".into(),
+            fraction: 0.5,
+        };
+        lib.set_progress(book.id, &place).unwrap();
+        let mark = AnnotationInput {
+            kind: "bookmark".into(),
+            location: "t:1200".into(),
+            note: "good bit".into(),
+            chapter: "Closing".into(),
+            fraction: Some(0.4),
+            ..Default::default()
+        };
+        lib.save_annotation(book.id, &mark).unwrap();
+    }
+    a.sync(&t);
+    let r = b.sync(&t);
+    assert_eq!(r.progress_moves.len(), 1);
+    assert_eq!(r.progress_moves[0].to_location.as_deref(), Some("t:1500"));
+    {
+        let id = b.id(hash);
+        let lib = b.lib.lock().unwrap();
+        assert_eq!(
+            lib.get_book(id).unwrap().progress.unwrap().location,
+            "t:1500"
+        );
+        let marks = lib.annotations(id).unwrap();
+        assert_eq!(marks.len(), 1);
+        assert_eq!(
+            (marks[0].kind.as_str(), marks[0].location.as_str()),
+            ("bookmark", "t:1200")
+        );
+        assert_eq!(
+            (marks[0].note.as_str(), marks[0].chapter.as_str()),
+            ("good bit", "Closing")
+        );
+    }
+
+    let scratch = tempfile::tempdir().unwrap();
+    let files = |d: &Dev| sync_files(&d.lib, &t, scratch.path(), |_| {}).unwrap();
+    assert_eq!(files(&a), FilesReport::default());
+    // Even if some other version put one there, it isn't fetched.
+    std::fs::create_dir_all(c.path().join("books")).unwrap();
+    std::fs::copy(&file, c.path().join(format!("books/{hash}.m4b"))).unwrap();
+    other.sync(&t);
+    assert_eq!(files(&other), FilesReport::default());
+    other.sync(&t);
+    assert!(other
+        .lib
+        .lock()
+        .unwrap()
+        .find_by_hash(hash)
+        .unwrap()
+        .is_none());
+
+    // Added there later, it picks up its place.
+    import_file(&mut other.lib.lock().unwrap(), &file);
+    other.sync(&t);
+    let id = other.id(hash);
+    let got = other.lib.lock().unwrap().get_book(id).unwrap();
+    assert_eq!(got.progress.unwrap().location, "t:1500");
+}

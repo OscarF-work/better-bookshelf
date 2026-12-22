@@ -58,6 +58,29 @@ export function coverColor(seed) {
 
 export const pct = f => `${Math.round((f ?? 0) * 100)}%`
 
+/** 1:02:03 or 2:05, for a place in an audiobook. */
+export function clock(ms) {
+  const s = Math.max(0, Math.round((ms || 0) / 1000))
+  const two = n => String(n).padStart(2, '0')
+  const hr = Math.floor(s / 3600), min = Math.floor(s / 60) % 60
+  return hr ? `${hr}:${two(min)}:${two(s % 60)}` : `${min}:${two(s % 60)}`
+}
+
+/** "3 h 12 min", for a length of time. */
+export function span(ms) {
+  const m = Math.round((ms || 0) / 60000)
+  if (m < 1) return 'less than a minute'
+  const hr = Math.floor(m / 60)
+  return hr ? (m % 60 ? `${hr} h ${m % 60} min` : `${hr} h`) : `${m} min`
+}
+
+/** "1 hour 2 minutes 3 seconds", for screen readers. */
+export function spoken(ms) {
+  const s = Math.max(0, Math.round((ms || 0) / 1000))
+  const part = (n, word) => (n ? `${n} ${word}${n === 1 ? '' : 's'}` : null)
+  return [part(Math.floor(s / 3600), 'hour'), part(Math.floor(s / 60) % 60, 'minute'), part(s % 60, 'second')].filter(Boolean).join(' ') || '0 seconds'
+}
+
 export const prefs = {
   get(key, fallback) {
     try {
