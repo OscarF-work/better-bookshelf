@@ -3,6 +3,9 @@
 //! system, they move into `books/` with a rename, so the library only has to
 //! be locked for a moment.
 //!
+//! `books/` can be a link to another disk, where a rename from `incoming/`
+//! fails. Then books are put together in `books/.incoming/` instead.
+//!
 //! Each folder has a lock file beside it, held while it's in use. After a
 //! crash nothing holds it, so the next start can tell leftovers from an
 //! import that another copy of the app is running right now.
@@ -15,6 +18,8 @@ use std::sync::Mutex;
 use crate::error::{Error, Result};
 
 const DIR: &str = "incoming";
+/// Used when `books/` is on another file system.
+const DIR_IN_BOOKS: &str = "books/.incoming";
 const LOCK_SUFFIX: &str = ".lock";
 
 /// Lock files held by this process, for platforms without file locks (there
@@ -36,7 +41,31 @@ pub struct Staging {
 
 impl Staging {
     pub fn new(library_root: &Path) -> Result<Self> {
-        let base = library_root.join(DIR);
+        Self::in_dir(library_root.join(DIR))
+    }
+
+    /// A scratch folder whose files can be renamed into `books/`.
+    pub(crate) fn for_books(library_root: &Path) -> Result<Self> {
+        let s = Self::new(library_root)?;
+        // Tried out rather than looked up: mounts can refuse a rename even
+        // when both sides report the same device.
+        let from = s.dir.join("probe");
+        let name = s.dir.file_name().unwrap_or_default().to_string_lossy();
+        let to = library_root.join("books").join(format!(".{name}"));
+        File::create(&from)?;
+        let moved = std::fs::rename(&from, &to);
+        let _ = std::fs::remove_file(if moved.is_ok() { &to } else { &from });
+        match moved {
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                Self::in_dir(library_root.join(DIR_IN_BOOKS))
+            }
+            // Any other problem will come up again, and be reported, when the
+            // book is moved in.
+            _ => Ok(s),
+        }
+    }
+
+    fn in_dir(base: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&base)?;
         for _ in 0..8 {
             let mut id = [0u8; 8];
@@ -86,7 +115,13 @@ fn remove_logged(dir: &Path) {
 
 /// Delete what a crashed or killed import left behind.
 pub(crate) fn clean(library_root: &Path) {
-    let Ok(entries) = std::fs::read_dir(library_root.join(DIR)) else {
+    for dir in [DIR, DIR_IN_BOOKS] {
+        clean_dir(&library_root.join(dir));
+    }
+}
+
+fn clean_dir(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for path in entries.filter_map(|e| Some(e.ok()?.path())) {

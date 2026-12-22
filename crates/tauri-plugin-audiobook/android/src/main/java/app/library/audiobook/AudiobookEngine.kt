@@ -31,6 +31,9 @@ class AudiobookEngine(
     interface Listener {
         fun onStateChanged()
 
+        /** The place to go on from later: called whenever a position is saved, and for a new speed. */
+        fun onMoved(place: Place)
+
         /** Stop was pressed somewhere in the system. */
         fun onStopRequested()
     }
@@ -130,6 +133,7 @@ class AudiobookEngine(
     override fun setSpeed(speed: Float) {
         require(!speed.isNaN()) { "Not a playback speed" }
         exo.setPlaybackSpeed(speed.coerceIn(MIN_SPEED, MAX_SPEED))
+        reportPlace()
     }
 
     override fun requestStop() = listener.onStopRequested()
@@ -194,7 +198,13 @@ class AudiobookEngine(
         val position = positionMs()
         if (schedule.due(position, SystemClock.elapsedRealtime(), force)) {
             saved.save(book.request.bookId, position, book.timeline.durationMs)
+            reportPlace()
         }
+    }
+
+    private fun reportPlace() {
+        val book = player.book ?: return
+        listener.onMoved(Place(book.request.bookId, positionMs(), exo.playbackParameters.speed))
     }
 
     private fun accountForPlayback() {

@@ -23,7 +23,9 @@ const opts = { back: 15, fwd: 30, scope: 'chapter', ...prefs.get('audio', {}) }
 
 let engine = null
 let engineReady
-const ready = new Promise(r => { engineReady = r }) // resolves once the engine is chosen
+// Resolves once the engine is chosen, has taken over a book that was already
+// playing, and the places it saved while the app was closed are in the library.
+const ready = new Promise(r => { engineReady = r })
 let hooks = { showLibrary() {}, hideOthers() {}, refresh() {}, details() {}, sync() {} }
 
 // The loaded book, or null: { book, info, chapters, durationMs, marks, saved, savedAt, chapter, track }
@@ -34,6 +36,9 @@ let pausedAt = null // when sound stopped, for going back a little on resume
 let scrubbing = null // ms under the thumb while it is being dragged
 let ownSleepOff = false // the timer was turned off by hand, not by running out
 let writes = Promise.resolve() // saves go out in order
+let settling = Promise.resolve() // see settle()
+let unsettled = 0 // how many of those are still going
+let sleepToast = null // takes the sleep timer's message away
 let syncTimer = null
 let clockTimer = null
 
@@ -76,7 +81,7 @@ function requestFor(c, positionMs, play) {
     tracks: c.info.tracks.map(t => ({ path: t.path, durationMs: t.duration_ms, startMs: t.start_ms, src: t.url ?? api.fileUrl(t.path), file: api.fileUrl(t.path) })),
     chapters: c.chapters.map(x => ({ title: x.title, startMs: x.start_ms })),
     positionMs: Math.round(positionMs),
-    speed: speedOf(c.book.id),
+    speed: speedOf(c.book),
     skipBackMs: opts.back * 1000,
     skipForwardMs: opts.fwd * 1000,
     play,
@@ -123,15 +128,35 @@ export async function openAudiobook(book, { play = true } = {}) {
   }
   const token = ++gen
   const stale = () => token !== gen
+  if (cur?.info && unsure()) {
+    // First find out where the book that is loaded really got to.
+    await settle()
+    if (stale()) return null
+  }
   leave()
   const c = cur = { book, info: null, chapters: [], durationMs: book.duration_ms ?? 0, marks: [], saved: null, savedAt: Date.now(), chapter: 0, track: 0 }
   st = null
   drawBook()
   showPlayer()
   try {
+    await ready
+    if (stale()) return null
+    if (cur !== c) {
+      // The service was playing all along, and has just been taken over.
+      if (cur.book.id === book.id) {
+        showPlayer()
+        if (play && !st?.playing) resume()
+        return true
+      }
+      leave()
+      cur = c
+      drawBook()
+    }
     // The place may still be on its way to the library if this book was closed a moment ago.
+    await settling
     await writes
-    const [fresh, info] = await Promise.all([api.getBook(book.id), api.audioInfo(book.id), ready])
+    if (stale()) return null
+    const [fresh, info] = await Promise.all([api.getBook(book.id), api.audioInfo(book.id)])
     if (stale()) return null
     c.book = fresh
     withInfo(c, info)
@@ -149,10 +174,10 @@ export async function openAudiobook(book, { play = true } = {}) {
   c.track = trackAt(at)
   drawBook()
   loadMarks()
+  // Not marked as opened: that would give the old place a new time, and let it
+  // beat a newer one from a device that hasn't synced yet. Listening does it.
   await engine.load(requestFor(c, at, play))
-  if (stale()) return null
-  api.markOpened(book.id).catch(() => {})
-  return true
+  return stale() ? null : true
 }
 
 /** Save and let go of the loaded book. `discard` skips saving (it was deleted). */
@@ -165,6 +190,8 @@ function leave({ discard = false } = {}) {
   st = null
   pausedAt = null
   scrubbing = null
+  sleepToast?.()
+  sleepToast = null
   sessionClear()
   const done = Promise.resolve(engine?.stop())
   // The native player wrote the same place down as it stopped; it's been dealt with.
@@ -175,7 +202,11 @@ function leave({ discard = false } = {}) {
 /** Stop listening: the bar goes away and the library is as it was. */
 export async function closePlayer({ discard = false } = {}) {
   if (!cur) return
-  gen++
+  const token = ++gen
+  if (!discard && cur.info && unsure()) {
+    await settle()
+    if (token !== gen || !cur) return
+  }
   const had = shown()
   const stopped = leave({ discard })
   drawMini()
@@ -207,7 +238,8 @@ export function audioLibraryChanged(all) {
     outranks a newer place from another device. */
 function save({ force = false } = {}) {
   const c = cur
-  if (!c?.info || !st) return writes
+  // After a freeze the page's place is old. The service has the right one.
+  if (!c?.info || !st || engine.unheard?.()) return writes
   const ms = Math.round(now())
   if (!force && ms === c.saved) return writes
   c.saved = ms
@@ -215,12 +247,22 @@ function save({ force = false } = {}) {
   return write(c.book, ms, c.durationMs)
 }
 
-function write(book, ms, durationMs, { finished = false } = {}) {
-  writes = writes.then(async () => {
-    await api.setProgress(book.id, { location: `t:${ms}`, fraction: durationMs ? Math.min(1, ms / durationMs) : 0 })
-    if (finished) await api.setFinished([book.id], true)
-  }).catch(e => console.warn('Could not save the place', e))
+/** Resolves to true when saved, false when the library had a newer place, and
+    null when it failed. `when`: { at, finished }, see api.setProgress. */
+function write(book, ms, durationMs, when) {
+  writes = writes
+    .then(() => api.setProgress(book.id, { location: `t:${ms}`, fraction: durationMs ? Math.min(1, ms / durationMs) : 0 }, when))
+    .catch(e => { console.warn('Could not save the place', e); return null })
   return writes
+}
+
+/** Put a book at a place the listener chose, whether or not it is still loaded. */
+function putPlace(book, ms, durationMs) {
+  if (cur?.book.id === book.id && cur.info) {
+    seekTo(ms)
+    save({ force: true })
+  } else write(book, Math.round(ms), durationMs)
+  writes.then(() => { hooks.refresh(); hooks.sync(true) })
 }
 const saveSoon = debounce(() => save(), 400)
 
@@ -234,12 +276,37 @@ function syncAfterPause() {
   }, 3000)
 }
 
+/** Can the page be wrong about the loaded book, because it was frozen? */
+const unsure = () => unsettled > 0 || !!engine?.unheard?.()
+
 /**
- * Take over what the native player saved while this page was frozen or closed.
- * Runs before syncing, so an old place can't win over a newer one.
+ * Catch up with the native player after the page was frozen or closed: save
+ * the places it wrote down, ask what it is doing now, and if it has let the
+ * loaded book go, show that book where it really got to.
  */
+function settle() {
+  if (engine?.kind !== 'native') return Promise.resolve()
+  unsettled++
+  settling = settling.then(catchUp).catch(e => console.warn('audiobook player', e)).finally(() => { unsettled-- })
+  return settling
+}
+
+async function catchUp() {
+  await reconcile()
+  const c = cur
+  if (!c?.info) return
+  await engine.refresh()
+  if (c !== cur || !engine.gone()) return
+  const b = await api.getBook(c.book.id)
+  // Stay if the listener has moved it since, or if the page heard more than was saved.
+  if (c !== cur || !engine.gone() || Math.round(now()) !== c.saved || !(Date.parse(b.last_opened_at ?? '') > engine.heard())) return
+  c.saved = Math.round(listenedMs(b))
+  engine.seek(c.saved)
+}
+
+/** Each place goes in with the time it was reached, so an old one can't win
+    over a newer one, here or on another device. */
 async function reconcile() {
-  if (engine?.kind !== 'native') return
   let list
   try {
     list = (await api.audiobook('saved_positions'))?.positions ?? []
@@ -248,14 +315,14 @@ async function reconcile() {
   for (const p of list) {
     try {
       const b = await api.getBook(p.bookId).catch(() => null) // deleted since
-      const opened = Date.parse(b?.last_opened_at ?? '') || 0
       const dur = p.durationMs || b?.duration_ms || 0
       // Ids are reused after a delete: a place older than the book isn't its own.
       const added = Date.parse(b?.added_at ?? '') || 0
-      if (b && p.at > opened && p.at > added && Math.abs(p.positionMs - listenedMs(b)) > 1500) {
-        const ended = dur > 0 && p.positionMs >= dur - 1500
-        await write(b, ended ? dur : Math.round(p.positionMs), dur, { finished: ended })
-        changed = true
+      const ended = dur > 0 && p.positionMs >= dur - 1500
+      if (b && p.at > added && (Math.abs(p.positionMs - listenedMs(b)) > 1500 || (ended && !b.finished_at))) {
+        const saved = await write(b, ended ? dur : Math.round(p.positionMs), dur, { at: p.at, finished: ended })
+        if (saved == null) continue // keep it, and try again next time
+        changed ||= saved
       }
       await api.audiobook('clear_saved', { bookId: p.bookId, at: p.at })
     } catch (e) { console.warn('saved position', e) }
@@ -264,13 +331,21 @@ async function reconcile() {
 }
 
 /** Another device moved the book that is loaded here (see sync.js). */
-export function audioMoved(move) {
+export async function audioMoved(move) {
+  if (unsure()) {
+    // Don't defend a place that is itself out of date.
+    await settle()
+    const b = await api.getBook(move.book_id).catch(() => null)
+    if (cur?.book.id !== move.book_id || b?.progress?.location !== move.to_location) return
+  }
   const to = placeMs(move.to_location) ?? (move.to ?? 0) * (cur?.durationMs ?? 0)
   if (!cur?.info || Math.abs(to - now()) < 3000) return
+  // The buttons are for this book, whatever is loaded when they're pressed.
+  const { book, durationMs } = cur
   if (st?.playing) {
     // What you're hearing wins. Say so to the other devices, and offer theirs.
     save({ force: true }).then(() => hooks.sync(true))
-    toast(`${move.device} is at ${clock(to)} in this book.`, 9000, { label: 'Go there', run: () => seekTo(to) })
+    toast(`${move.device} is at ${clock(to)} in this book.`, 9000, { label: 'Go there', run: () => putPlace(book, to, durationMs) })
     return
   }
   const from = now()
@@ -279,7 +354,7 @@ export function audioMoved(move) {
   engine.seek(to)
   toast(`Moved to ${clock(to)}, your place on ${move.device}.`, 9000, {
     label: 'Keep my place',
-    run: () => { seekTo(from); save({ force: true }).then(() => hooks.sync(true)) },
+    run: () => putPlace(book, from, durationMs),
   })
 }
 
@@ -288,19 +363,31 @@ export const audioSynced = () => { if (cur?.info) loadMarks() }
 
 // ---------- What the engine says ----------
 
-function onState(s) {
+function onState(s, late = false) {
   if (!cur || s.bookId !== cur.book.id) return // the last word of the book before
   const was = st
   st = s
   const ms = now()
+  // The service got here on its own and wrote down when. Take it from there.
+  const recorded = late && !s.playing
+  if (recorded) {
+    cur.saved = Math.round(ms)
+    settle().then(syncAfterPause)
+  }
   if (was?.playing && !s.playing) {
     pausedAt = Date.now()
-    if (s.ended) finish()
-    else { save(); syncAfterPause() }
-    if (was.sleep?.mode !== 'off' && s.sleep.mode === 'off' && !ownSleepOff && !s.ended && !s.error) {
-      toast('The sleep timer stopped the book.', 9000, { label: '15 more minutes', run: () => { setSleep('time', 15 * 60_000); resume() } })
+    if (!recorded) {
+      if (s.ended) finish()
+      else { save(); syncAfterPause() }
     }
-  } else if (s.ended && !was?.ended && !was?.playing && was) finish()
+    if (was.sleep?.mode !== 'off' && s.sleep.mode === 'off' && !ownSleepOff && !s.ended && !s.error && !engine.gone?.()) {
+      const id = cur.book.id
+      sleepToast = toast('The sleep timer stopped the book.', 9000, {
+        label: '15 more minutes',
+        run: () => { if (cur?.book.id === id) { setSleep('time', 15 * 60_000); resume() } },
+      })
+    }
+  } else if (s.ended && !was?.ended && !was?.playing && was && !recorded) finish()
   if (s.playing) clearTimeout(syncTimer)
   ownSleepOff = false
   if (s.error && s.error !== was?.error && !shown()) toast(s.error, 7000)
@@ -326,8 +413,13 @@ function finish() {
 
 // ---------- Doing things ----------
 
-function resume() {
-  if (!cur?.info) return
+async function resume() {
+  const c = cur
+  if (!c?.info) return
+  if (unsettled) {
+    await settling
+    if (c !== cur || st?.playing) return
+  }
   const at = now()
   const back = pausedAt && !st?.ended ? backUp(at, Date.now() - pausedAt) : at
   pausedAt = null
@@ -356,10 +448,10 @@ function goChapter(dir) {
 function setSpeed(v) {
   if (!cur?.info) return
   const speed = Math.round(Math.max(SPEED.min, Math.min(SPEED.max, v)) * 100) / 100
-  setSpeedOf(cur.book.id, speed)
+  setSpeedOf(cur.book, speed)
   engine.setSpeed(speed)
 }
-const speedNow = () => st?.speed ?? speedOf(cur?.book.id)
+const speedNow = () => st?.speed ?? speedOf(cur?.book)
 const times = v => `${Number(v.toFixed(2))}×`
 
 function setSleep(mode, ms = null) {
@@ -648,14 +740,13 @@ async function addMark() {
 
 async function editMark(a) {
   const c = cur
-  if (!c) return
   const note = await promptText({
     title: `Bookmark at ${clock(placeMs(a.location))}`, label: a.chapter || 'Note', value: a.note ?? '', placeholder: 'Write a note', ok: 'Save note', multiline: true, allowEmpty: true,
   })
   if (note == null || note === (a.note ?? '')) return
   try {
-    Object.assign(a, await api.saveAnnotation(c.book.id, { ...a, note }))
-    if (c === cur) drawMarks()
+    Object.assign(a, await api.saveAnnotation(a.book_id, { ...a, note }))
+    if (cur && c === cur) drawMarks()
   } catch (e) {
     toast(`Could not save: ${e}`)
   }
@@ -895,35 +986,35 @@ export async function initPlayer(h_) {
   wire()
   await (async () => {
     const native = isAndroid ? await probeNative() : null
-    engine = native ? await createNativeEngine({ onState }) : createHtmlEngine({ onState })
+    engine = native ? await createNativeEngine({ onState, onLost: () => settle().then(resume) }) : createHtmlEngine({ onState })
     if (engine.kind === 'html') {
       initSession({ play: () => { if (cur && !st?.playing) resume() }, pause: pauseAudio, skip, chapter: goChapter, seekTo, stop: () => closePlayer() })
       return
     }
     // The service may have been playing all along, with the page closed.
     const id = native.bookId
-    if (id == null || cur) return
+    if (id == null) return
     const [book, info] = await Promise.all([api.getBook(id), api.audioInfo(id)])
-    if (cur) return
-    gen++
+    // A book tapped in the meantime waits for `ready`, and sorts it out then.
     const c = cur = { book, info: null, chapters: [], durationMs: 0, marks: [], saved: null, savedAt: 0, chapter: 0, track: 0 }
     withInfo(c, info)
+    // The service has written this place down itself, with its own time.
+    c.saved = Math.round(native.positionMs)
+    c.chapter = chapterAt(native.positionMs)
+    c.track = trackAt(native.positionMs)
     engine.attach({ ...requestFor(c, native.positionMs, false), speed: native.speed ?? 1 }, native)
-    c.chapter = chapterAt(now())
-    c.track = trackAt(now())
     drawBook()
     loadMarks()
   })().catch(e => {
     console.warn('audiobook player', e)
     engine ??= createHtmlEngine({ onState })
   })
+  await settle()
   engineReady()
-  await reconcile()
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) save()
     else {
-      if (cur && engine.kind === 'native') engine.refresh()
-      reconcile()
+      settle()
       draw()
     }
   })

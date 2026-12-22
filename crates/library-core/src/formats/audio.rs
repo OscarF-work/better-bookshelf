@@ -136,7 +136,8 @@ fn file_type(path: &Path) -> Result<FileType> {
 }
 
 /// Read an audio file's length, tags and chapters. Only headers and tags are
-/// read, never the whole file.
+/// read, except for an MP3 that doesn't say how long it is: that one is gone
+/// through once.
 pub fn probe(path: &Path) -> Result<AudioProbe> {
     if audio_kind_by_name(path) == Some(AudioKind::Audible) {
         return Err(protected_error());
@@ -164,6 +165,7 @@ fn probe_inner(path: &Path) -> Result<AudioProbe> {
     r.seek(SeekFrom::Start(0))?;
     let mut chapters = Vec::new();
     let mut narrator = None;
+    let mut counted_ms = None;
     let tagged: TaggedFile = match kind {
         FileType::Mp4 => {
             let info = super::mp4::read(path)?;
@@ -190,6 +192,7 @@ fn probe_inner(path: &Path) -> Result<AudioProbe> {
         }
         FileType::Mpeg => {
             let f = MpegFile::read_from(&mut r, opts).map_err(malformed)?;
+            counted_ms = super::mp3::counted_length_ms(path)?;
             if let Some(t) = f.id3v2() {
                 for frame in t {
                     match frame {
@@ -215,7 +218,8 @@ fn probe_inner(path: &Path) -> Result<AudioProbe> {
             .map_err(malformed)?,
     };
 
-    let duration_ms = tagged.properties().duration().as_millis() as i64;
+    let duration_ms =
+        counted_ms.unwrap_or_else(|| tagged.properties().duration().as_millis() as i64);
     if duration_ms <= 0 {
         return Err(malformed("no audio in it"));
     }

@@ -526,3 +526,116 @@ fn import_file_takes_audio_too() {
         ImportOutcome::Duplicate { .. }
     ));
 }
+
+/// What Android's picker gives: files without an extension, in a scratch
+/// folder they are moved out of.
+#[test]
+fn temporary_files_without_an_extension() {
+    let e = env();
+    let files = [
+        e.put("plain1.mp3", "tmp/1000"),
+        e.put("plain2.mp3", "tmp/1001"),
+        e.put("book.m4b", "tmp/1002"),
+        e.put("tone.flac", "tmp/other/1003"),
+    ];
+    let books: Vec<Book> = import_paths(&e.lib, &files, Origin::Temporary, |_| {})
+        .into_iter()
+        .map(added)
+        .collect();
+    let mut got: Vec<_> = books
+        .iter()
+        .map(|b| (b.track_count.unwrap(), b.path.rsplit('.').next().unwrap()))
+        .collect();
+    got.sort();
+    assert_eq!(got.len(), 3);
+    assert_eq!(got[0], (1, "flac"));
+    assert_eq!(got[1], (1, "m4b"));
+    let two = books.iter().find(|b| b.track_count == Some(2)).unwrap();
+    for t in e.lib.lock().unwrap().audio_info(two.id).unwrap().tracks {
+        assert!(t.path.ends_with(".mp3") && Path::new(&t.path).is_file());
+    }
+    assert!(files.iter().all(|f| !f.exists()));
+}
+
+/// Each m4b is a book, also when only its content says it's an m4b.
+#[test]
+fn m4bs_without_an_extension_stay_apart() {
+    let e = env();
+    let a = e.put("book.m4b", "tmp/1000");
+    let b = e.src.join("tmp/1001");
+    // Another file with the same tags: a free atom at the end.
+    let mut other = bytes("book.m4b");
+    other.extend(b"\0\0\0\x0cfreeabcd");
+    std::fs::write(&b, other).unwrap();
+    let o = import_paths(&e.lib, &[a, b], Origin::Temporary, |_| {});
+    let books: Vec<Book> = o.into_iter().map(added).collect();
+    assert_eq!(books.len(), 2);
+    assert!(books.iter().all(|b| b.track_count == Some(1)));
+}
+
+/// `books/` as a link to another disk: a rename into it fails there.
+#[cfg(target_os = "linux")]
+#[test]
+fn books_folder_on_another_disk() {
+    use std::os::unix::fs::MetadataExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let Ok(other) = tempfile::tempdir_in("/dev/shm") else {
+        return;
+    };
+    let dev = |p: &Path| std::fs::metadata(p).unwrap().dev();
+    if dev(tmp.path()) == dev(other.path()) {
+        eprintln!("skipped: no second file system here");
+        return;
+    }
+    let root = tmp.path().join("lib");
+    std::fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(other.path(), root.join("books")).unwrap();
+    // Left by a crash.
+    std::fs::create_dir_all(other.path().join(".incoming/dead")).unwrap();
+    let lib = Mutex::new(Library::open(&root).unwrap());
+    assert!(!other.path().join(".incoming/dead").exists());
+
+    let text = tmp.path().join("Notes.txt");
+    std::fs::write(&text, "hello").unwrap();
+    for origin in [Origin::User, Origin::Temporary] {
+        let track = tmp.path().join("1.mp3");
+        let from = if origin == Origin::User { 1 } else { 2 };
+        std::fs::copy(fixture(&format!("plain{from}.mp3")), &track).unwrap();
+        let o = import_paths(&lib, &[track], origin, |_| {
+            assert!(lib.try_lock().is_ok());
+        });
+        for o in o {
+            assert!(Path::new(&added(o).path).is_file());
+        }
+    }
+    let b = added(import_paths(&lib, &[text], Origin::User, |_| {}).remove(0));
+    assert_eq!(std::fs::read(&b.path).unwrap(), b"hello");
+    let junk = tmp.path().join("junk.mp3");
+    std::fs::write(&junk, "no audio").unwrap();
+    error(&import_paths(&lib, &[junk], Origin::User, |_| {})[0]);
+
+    // Three books, and nothing else on either disk.
+    let mut left = files_in(other.path());
+    left.retain(|p| !p.ends_with(".incoming"));
+    assert_eq!(left.len(), 3, "{left:?}");
+    assert!(files_in(&other.path().join(".incoming")).is_empty());
+    assert!(files_in(&root.join("incoming")).is_empty());
+}
+
+/// A variable bitrate and no header that gives the length.
+#[test]
+fn mp3_without_a_length_header_is_counted() {
+    let e = env();
+    let frame = |index: u8, len: usize| {
+        let mut f = vec![0xFF, 0xFB, index << 4, 0];
+        f.resize(len, 0);
+        f
+    };
+    // 10 s at 128 kbit/s, then 30 s at 32.
+    let mut b = frame(9, 417).repeat(383);
+    b.extend(frame(1, 104).repeat(1149));
+    let p = e.src.join("long.mp3");
+    std::fs::write(&p, b).unwrap();
+    let ms = audio::probe(&p).unwrap().duration_ms;
+    assert!((40_000..40_050).contains(&ms), "{ms}");
+}

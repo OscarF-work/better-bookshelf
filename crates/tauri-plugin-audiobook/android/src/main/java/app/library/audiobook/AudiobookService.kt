@@ -1,5 +1,7 @@
 package app.library.audiobook
 
+import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -14,6 +16,7 @@ import android.os.Messenger
 import android.os.Process
 import android.os.RemoteException
 import android.util.Log
+import android.view.KeyEvent
 import androidx.annotation.OptIn
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -35,31 +38,59 @@ import org.json.JSONObject
  * Plays the book and owns the lock screen and notification controls. Runs in
  * its own process and carries on without the app.
  *
- * There are two ways in. The app's own plugin binds with ACTION_CONTROL, and
- * messages from any other uid are dropped. Everyone else goes through the media
- * session, which only knows the ordinary transport buttons, and only for the
- * system and apps that may control media. So no other app can choose what is
- * played, or read positions.
+ * The service is not exported, so other apps can neither bind to it nor send it
+ * media button intents. Those matter because Media3 carries them out with the
+ * rights of its own notification, without asking who sent them. Nothing that
+ * should work needs the export:
+ * - The app's plugin binds with ACTION_CONTROL from the same uid.
+ * - Notification buttons are PendingIntents, which run as this app.
+ * - The lock screen, Bluetooth and other media controllers talk to the media
+ *   session directly. SessionCallback only lets in the system and apps that may
+ *   control media, and they only get the ordinary transport buttons.
+ * - With the session gone, the system sends a headset's play button to
+ *   ResumeReceiver. The system may reach components that aren't exported.
+ *
+ * What it costs: an app can't start this service through a Media3
+ * SessionToken for it, or browse it. The latter was never offered.
+ *
+ * When play is pressed after Android has ended the process, the last book is
+ * loaded again before Media3 sees a session. Its own hook for this,
+ * onPlaybackResumption, is only called for players that let controllers put
+ * media in, which BookPlayer doesn't, and by then it is too late to turn the
+ * start down.
  */
 @OptIn(UnstableApi::class)
 class AudiobookService : MediaSessionService(), AudiobookEngine.Listener {
     private val main = Handler(Looper.getMainLooper())
     private val control = Messenger(Handler(Looper.getMainLooper(), ::onControlMessage))
     private val background = Executors.newSingleThreadExecutor()
-    private val clients = LinkedHashMap<IBinder, Messenger>()
+    private val clients = LinkedHashMap<IBinder, Client>()
     private lateinit var saved: SavedPositions
+    private lateinit var files: RequestFiles
+    private lateinit var last: LastBook
     private lateinit var preferences: SharedPreferences
     private var engine: AudiobookEngine? = null
     private var session: MediaSession? = null
-    private var lastSent = ""
+
+    /** Started by a play button with no app around, and nothing has been heard yet. */
+    private var resuming = false
+
+    /** [lastSent] is the last state it was told. */
+    private class Client(val messenger: Messenger, var lastSent: String)
 
     override fun onCreate() {
         super.onCreate()
         preferences = getSharedPreferences(Protocol.PREFERENCES, Context.MODE_PRIVATE)
         saved = SavedPositions(PreferenceStore(preferences), System::currentTimeMillis)
+        files = LastBook.requestFiles(this)
+        last = LastBook.of(this)
+        // Media3 leaves the notification of a paused book up when it lets the
+        // process go. Without a book to resume, its buttons would do nothing.
+        if (!last.exists) cancelNotification()
         setListener(object : Listener {
             override fun onForegroundServiceStartNotAllowedException() {
-                engine?.fail("Android didn't allow playback to start in the background. Open the app and press play.")
+                if (resuming) stopPlayback(forget = false)
+                else engine?.fail("Android didn't allow playback to start in the background. Open the app and press play.")
             }
         })
     }
@@ -72,14 +103,83 @@ class AudiobookService : MediaSessionService(), AudiobookEngine.Listener {
     override fun onGetSession(controllerInfo: ControllerInfo): MediaSession? = session
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        super.onStartCommand(intent, flags, startId)
-        // If the process dies there is no book left to go on with.
+        if (session == null && intent?.action == Intent.ACTION_MEDIA_BUTTON) {
+            // Not passed on: this answers the button, and Media3 would take
+            // play/pause for a pause once the book is playing.
+            super.onStartCommand(null, flags, startId)
+            onButtonWithoutBook(intent)
+        } else {
+            super.onStartCommand(intent, flags, startId)
+        }
+        // If the process dies, a book only starts again when someone presses play.
         return START_NOT_STICKY
+    }
+
+    /** A button of a notification that outlived the process, or of a headset. */
+    private fun onButtonWithoutBook(intent: Intent) {
+        @Suppress("DEPRECATION")
+        val event: KeyEvent? = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+        val key = event?.takeIf { it.action == KeyEvent.ACTION_DOWN }?.keyCode
+        // Also what swiping the notification away sends.
+        if (key == KeyEvent.KEYCODE_MEDIA_STOP) last.forget()
+        val request = if (key in PLAY_KEYS) last.find() else null
+
+        // First of all: Android crashes a service that was started for the
+        // foreground and doesn't go there, whatever else goes wrong.
+        val allowed = enterForeground(request)
+        if (request != null && allowed && resume(request)) return
+        @Suppress("DEPRECATION")
+        stopForeground(/* removeNotification= */ true)
+        if (!last.exists) cancelNotification()
+        stopSelf()
+    }
+
+    private fun resume(request: LoadRequest): Boolean = try {
+        resuming = true
+        load(request)
+        true
+    } catch (e: Exception) {
+        Log.w(TAG, "The last book can't be resumed", e)
+        resuming = false
+        last.forget()
+        false
+    }
+
+    /**
+     * Holds the place until Media3 puts up its own notification. For a book
+     * that is about to play it takes the same id, and is replaced. Otherwise it
+     * must not touch the one that is there.
+     */
+    private fun enterForeground(request: LoadRequest?): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return true
+        val channel = DefaultMediaNotificationProvider.DEFAULT_CHANNEL_ID
+        val name = getString(DefaultMediaNotificationProvider.DEFAULT_CHANNEL_NAME_RESOURCE_ID)
+        getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel(channel, name, NotificationManager.IMPORTANCE_LOW))
+        val notification = Notification.Builder(this, channel)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(request?.title)
+            .setOnlyAlertOnce(true)
+            .build()
+        val id = if (request != null) {
+            DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID
+        } else {
+            PLACEHOLDER_NOTIFICATION_ID
+        }
+        return try {
+            startForeground(id, notification)
+            true
+        } catch (e: IllegalStateException) {
+            // ForegroundServiceStartNotAllowedException, from Android 12 on.
+            Log.w(TAG, "Not allowed to play from the background", e)
+            false
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Not super's version: that one also stops a book that is only waiting for a phone call to end.
-        if (engine?.wantsToPlay() != true) stopPlayback()
+        // The book is kept, so a headset can still go on with it.
+        if (engine?.wantsToPlay() != true) stopPlayback(forget = false)
     }
 
     override fun onDestroy() {
@@ -92,7 +192,7 @@ class AudiobookService : MediaSessionService(), AudiobookEngine.Listener {
     // --- The app's own channel ---
 
     private fun onControlMessage(message: Message): Boolean {
-        // The service is exported, so anyone can get this binder.
+        // Only this app can bind, as long as the service isn't exported.
         if (message.sendingUid != Process.myUid()) return true
         val client = message.replyTo ?: return true
         val reply = try {
@@ -109,11 +209,12 @@ class AudiobookService : MediaSessionService(), AudiobookEngine.Listener {
         val args = Protocol.json(message)
         // With no book loaded these do nothing, and the page sees that from the null bookId.
         when (message.what) {
-            Protocol.REGISTER -> clients[client.binder] = client
-            Protocol.LOAD -> load(LoadRequest.parse(args))
+            Protocol.REGISTER -> clients[client.binder] = Client(client, state().toJson().toString())
+            Protocol.UNREGISTER -> clients.remove(client.binder)
+            Protocol.LOAD -> loadFile(args.getString(Protocol.FILE))
             Protocol.PLAY -> engine?.play()
             Protocol.PAUSE -> engine?.pause()
-            Protocol.STOP -> stopPlayback()
+            Protocol.STOP -> stopPlayback(forget = true)
             Protocol.SEEK -> engine?.seek(args.getLong("positionMs"))
             Protocol.SET_SPEED -> engine?.setSpeed(args.getDouble("speed").toFloat())
             Protocol.SET_SLEEP -> engine?.setSleep(
@@ -154,20 +255,47 @@ class AudiobookService : MediaSessionService(), AudiobookEngine.Listener {
     }
 
     override fun onStateChanged() {
+        if (resuming) checkResumed()
         if (clients.isEmpty()) return
         val body = state().toJson().toString()
         // The player also reports things the page never sees, such as loading ahead.
-        if (body == lastSent) return
-        lastSent = body
-        for (client in clients.values.toList()) send(client, Protocol.message(Protocol.STATE, 0, body))
+        for (client in clients.values.toList()) {
+            if (client.lastSent == body) continue
+            client.lastSent = body
+            send(client.messenger, Protocol.message(Protocol.STATE, 0, body))
+        }
     }
+
+    /** With no app to show an error in, a book that won't play is let go. */
+    private fun checkResumed() {
+        val state = state()
+        if (state.error != null) {
+            resuming = false
+            main.post { stopPlayback(forget = true) }
+        } else if (state.playing && !state.buffering) {
+            resuming = false
+        }
+    }
+
+    override fun onMoved(place: Place) = last.moved(place)
 
     // Posted, because this arrives from inside the player that is about to be released.
     override fun onStopRequested() {
-        main.post(::stopPlayback)
+        main.post { stopPlayback(forget = true) }
     }
 
     // --- Playback ---
+
+    /** A load from the app. The book is remembered once it has been accepted. */
+    private fun loadFile(name: String) {
+        try {
+            load(LoadRequest.parse(JSONObject(files.read(name))))
+            resuming = false
+            last.keep(name)
+        } finally {
+            files.delete(name)
+        }
+    }
 
     private fun load(asked: LoadRequest) {
         val request = asked.copy(
@@ -210,8 +338,13 @@ class AudiobookService : MediaSessionService(), AudiobookEngine.Listener {
         session = builder.build().also(::addSession)
     }
 
-    private fun stopPlayback() {
+    /** [forget] when the user is done with the book, rather than Android with the service. */
+    private fun stopPlayback(forget: Boolean) {
+        resuming = false
         endSession()
+        // After the engine has reported its last place.
+        if (forget) last.forget()
+        cancelNotification()
         stopSelf()
         onStateChanged()
     }
@@ -224,12 +357,14 @@ class AudiobookService : MediaSessionService(), AudiobookEngine.Listener {
             // foreground, for a session that is no longer added.
             onUpdateNotificationAsync(it, /* startInForegroundRequired= */ false)
             it.release()
-            getSystemService(NotificationManager::class.java)
-                .cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
+            cancelNotification()
         }
         engine?.release()
         engine = null
     }
+
+    private fun cancelNotification() = getSystemService(NotificationManager::class.java)
+        .cancel(DefaultMediaNotificationProvider.DEFAULT_NOTIFICATION_ID)
 
     /**
      * Skipping sits next to play, since that is what a listener reaches for.
@@ -304,16 +439,13 @@ class AudiobookService : MediaSessionService(), AudiobookEngine.Listener {
                 controller.packageName == ControllerInfo.LEGACY_CONTROLLER_PACKAGE_NAME)
     }
 
-    private class PreferenceStore(private val preferences: SharedPreferences) : TextStore {
-        override fun all(): Map<String, String> =
-            preferences.all.mapNotNull { (key, value) -> (value as? String)?.let { key to it } }.toMap()
-
-        override fun get(key: String): String? = preferences.getString(key, null)
-        override fun put(key: String, value: String) = preferences.edit().putString(key, value).apply()
-        override fun remove(key: String) = preferences.edit().remove(key).apply()
-    }
-
     private companion object {
         const val TAG = "Audiobook"
+        const val PLACEHOLDER_NOTIFICATION_ID = 1002
+        val PLAY_KEYS = setOf(
+            KeyEvent.KEYCODE_MEDIA_PLAY,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+            KeyEvent.KEYCODE_HEADSETHOOK,
+        )
     }
 }

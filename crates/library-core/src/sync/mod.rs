@@ -41,7 +41,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::db::{author_sort_key, now as now_rfc3339, sort_key, Library};
+use crate::db::{
+    author_sort_key, ms_to_rfc3339, now as now_rfc3339, rfc3339_ms, sort_key, wall_ms, Library,
+};
 use crate::error::{Error, Result};
 
 pub use files::{sync_files, FilesReport};
@@ -140,29 +142,6 @@ fn stamp_ms(s: &str) -> i64 {
 
 fn stamp_device(s: &str) -> &str {
     s.splitn(3, '.').nth(2).unwrap_or("")
-}
-
-fn rfc3339_ms(s: &str) -> Option<i64> {
-    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-        .ok()
-        .map(|t| (t.unix_timestamp_nanos() / 1_000_000) as i64)
-}
-
-fn ms_to_rfc3339(ms: i64) -> String {
-    time::OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000)
-        .ok()
-        .and_then(|t| {
-            t.format(&time::format_description::well_known::Rfc3339)
-                .ok()
-        })
-        .unwrap_or_default()
-}
-
-fn wall_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 /// A hybrid logical clock: wall time, but never going backwards and never
@@ -510,6 +489,11 @@ impl Library {
             .collect::<std::result::Result<HashMap<_, _>, _>>()?;
         Ok(m)
     }
+}
+
+/// The time in an audiobook's location, "t:<ms>".
+fn audio_ms(location: &str) -> Option<i64> {
+    location.strip_prefix("t:")?.parse().ok()
 }
 
 /// The book a key depends on, if any.
@@ -1114,9 +1098,15 @@ pub fn merge(
                             .map(String::from);
                         let (from, from_location) =
                             old_progress.get(&id).cloned().unwrap_or((None, None));
-                        let moved = match (from, to) {
-                            (Some(f), Some(t)) => (f - t).abs() > 0.001,
-                            (None, Some(_)) => true,
+                        let audio = (
+                            from_location.as_deref().and_then(audio_ms),
+                            to_location.as_deref().and_then(audio_ms),
+                        );
+                        let moved = match (audio, (from, to)) {
+                            // 0.1% of a long audiobook is most of a minute.
+                            ((Some(f), Some(t)), _) => f.abs_diff(t) >= 1000,
+                            (_, (Some(f), Some(t))) => (f - t).abs() > 0.001,
+                            (_, (None, Some(_))) => true,
                             _ => false,
                         };
                         let from_other = stamp_device(&st.stamp) != own;

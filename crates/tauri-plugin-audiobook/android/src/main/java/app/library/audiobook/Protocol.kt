@@ -11,7 +11,8 @@ import org.json.JSONObject
 internal object Protocol {
     const val ACTION_CONTROL = "app.library.audiobook.CONTROL"
 
-    // To the service. arg1 is an id that comes back with the reply.
+    // To the service. arg1 is an id that comes back with the reply. LOAD only
+    // carries the name of a file, see RequestFiles.
     const val REGISTER = 1
     const val LOAD = 2
     const val PLAY = 3
@@ -23,11 +24,15 @@ internal object Protocol {
     const val GET_STATE = 9
     const val SAVED_POSITIONS = 10
     const val CLEAR_SAVED = 11
+    const val UNREGISTER = 12
 
     // To the plugin.
     const val REPLY = 100
     const val FAILURE = 101
     const val STATE = 102
+
+    /** The argument of LOAD. */
+    const val FILE = "file"
 
     private const val BODY = "body"
 

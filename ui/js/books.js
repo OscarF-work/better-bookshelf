@@ -6,12 +6,13 @@ import { icon } from './menu.js'
 
 export const isAudio = b => b?.format === 'audio'
 
-/** Speed is remembered for each audiobook. */
-export const speedOf = id => prefs.get('audioSpeeds', {})[id] ?? 1
-export function setSpeedOf(id, speed) {
+/** Speed is remembered for each audiobook, by its fingerprint: a deleted
+    book's id goes to the next one added. */
+export const speedOf = b => prefs.get('audioSpeeds', {})[b?.file_hash] ?? 1
+export function setSpeedOf(b, speed) {
   const all = prefs.get('audioSpeeds', {})
-  if (speed == null || speed === 1) delete all[id]
-  else all[id] = speed
+  if (speed == null || speed === 1) delete all[b.file_hash]
+  else all[b.file_hash] = speed
   prefs.set('audioSpeeds', all)
 }
 
@@ -25,7 +26,7 @@ export function placeMs(location) {
 export const listenedMs = b => placeMs(b.progress?.location) ?? (b.progress?.fraction ?? 0) * (b.duration_ms ?? 0)
 
 /** Listening time left at the speed you play this book. */
-export const leftMs = b => Math.max(0, (b.duration_ms ?? 0) - listenedMs(b)) / speedOf(b.id)
+export const leftMs = b => Math.max(0, (b.duration_ms ?? 0) - listenedMs(b)) / speedOf(b)
 export const leftLabel = b => (b.duration_ms ? `${span(leftMs(b))} left` : '')
 
 /** Partway through. An audiobook is only done when its last seconds have

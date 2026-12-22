@@ -8,7 +8,9 @@ export const api = {
   getBook: id => invoke('get_book', { id }),
   updateMetadata: (id, patch) => invoke('update_metadata', { id, patch }),
   deleteBook: id => invoke('delete_book', { id }),
-  setProgress: (id, progress) => invoke('set_progress', { id, progress }),
+  /** `at` (epoch ms): when the place was reached, if not now. It is then only
+      saved over an older one. Resolves to whether it was saved. */
+  setProgress: (id, progress, { at, finished } = {}) => invoke('set_progress', { id, progress, at: at ?? null, finished: finished ?? null }),
   markOpened: id => invoke('mark_opened', { id }),
   allTags: () => invoke('all_tags'),
   shelves: () => invoke('shelves_list'),

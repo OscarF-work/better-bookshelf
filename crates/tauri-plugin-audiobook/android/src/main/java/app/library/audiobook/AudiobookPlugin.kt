@@ -20,9 +20,14 @@ class AudiobookPlugin(private val activity: Activity) : Plugin(activity) {
     private val main = Handler(Looper.getMainLooper())
     private val client = AudiobookClient(activity.applicationContext) { trigger("state", JSObject(it.toString())) }
 
-    override fun load(webView: WebView) = reconnect()
+    override fun load(webView: WebView) = listen()
 
-    override fun onResume(activity: AppCompatActivity) = reconnect()
+    override fun onResume(activity: AppCompatActivity) = listen()
+
+    /** Out of sight, the app can be frozen at any moment, see AudiobookClient.stopListening. */
+    override fun onStop(activity: AppCompatActivity) {
+        main.post { client.stopListening() }
+    }
 
     override fun onDestroy(activity: AppCompatActivity) {
         main.post { client.disconnect() }
@@ -59,9 +64,12 @@ class AudiobookPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun clearSaved(invoke: Invoke) = ask(invoke, Protocol.CLEAR_SAVED, NOTHING_LOADED)
 
-    /** Picks up a book that kept playing while the app was away. */
-    private fun reconnect() {
-        main.post { if (everPlayed()) client.connect() }
+    /** Also picks up a book that kept playing while the app was away. */
+    private fun listen() {
+        main.post {
+            client.startListening()
+            if (everPlayed()) client.connect()
+        }
     }
 
     /** Answers on the spot when no book was ever played, which saves starting a process for nothing. */

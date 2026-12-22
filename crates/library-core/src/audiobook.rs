@@ -32,6 +32,22 @@ pub(crate) struct AudioFile {
     pub origin: PathBuf,
 }
 
+impl AudioFile {
+    /// What it is, by its name or else its first bytes: Android's picker often
+    /// hides the extension.
+    pub fn kind(&self) -> Option<AudioKind> {
+        audio::audio_kind_by_name(&self.origin).or_else(|| {
+            let mut head = Vec::new();
+            File::open(&self.disk)
+                .ok()?
+                .take(12)
+                .read_to_end(&mut head)
+                .ok()?;
+            audio::audio_kind_by_magic(&head)
+        })
+    }
+}
+
 /// Where a set of files came from.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Source<'a> {
@@ -151,7 +167,7 @@ pub(crate) fn group_by_folder(files: Vec<AudioFile>) -> Vec<Vec<AudioFile>> {
     let mut groups: Vec<Vec<AudioFile>> = Vec::new();
     let mut index: HashMap<(PathBuf, String), usize> = HashMap::new();
     for f in files {
-        if audio::audio_kind_by_name(&f.origin) == Some(AudioKind::Open("m4b")) {
+        if f.kind() == Some(AudioKind::Open("m4b")) {
             groups.push(vec![f]);
             continue;
         }
@@ -338,7 +354,7 @@ fn book_title(files: &[Probed], source: Source) -> String {
     let folder = || folder_name(&first.origin).or_else(zip_stem);
     let own_name = || common_name(files);
     let title = if files.len() == 1 {
-        let is_m4b = audio::audio_kind_by_name(&first.origin) == Some(AudioKind::Open("m4b"));
+        let is_m4b = first.kind() == Some(AudioKind::Open("m4b"));
         // An m4b is a whole book; another single file may be one chapter.
         let tags = if is_m4b {
             probe.title.clone().or_else(album)

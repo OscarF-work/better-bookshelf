@@ -5,6 +5,7 @@ pub(crate) mod comic;
 mod epub;
 mod fb2;
 mod mobi;
+mod mp3;
 mod mp4;
 mod pdf;
 pub(crate) mod xml;

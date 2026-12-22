@@ -428,14 +428,15 @@ fn add_audiobook(
         return Ok(d);
     }
 
-    let staging = Staging::new(root)?;
+    let staging = Staging::for_books(root)?;
     let title = p.meta.title.as_deref().unwrap_or("Audiobook");
     let single = p.files.len() == 1;
     let mut files = Vec::new();
     for (i, (f, size)) in p.files.iter().zip(&sizes).enumerate() {
+        // Before the file moves away: this may have to look inside it.
+        let ext = extension(f)?;
         let staged = staging.path().join(i.to_string());
         take(&f.disk, &staged, origin, *size, meter)?;
-        let ext = extension(f)?;
         let name = if single {
             format!("{}.{ext}", sanitize_filename(title))
         } else {
@@ -467,12 +468,7 @@ fn add_audiobook(
 
 /// An audio file's extension, from its name or else its first bytes.
 fn extension(f: &AudioFile) -> Result<&'static str> {
-    if let Some(AudioKind::Open(e)) = audio_kind_by_name(&f.origin) {
-        return Ok(e);
-    }
-    let mut head = Vec::new();
-    File::open(&f.disk)?.take(12).read_to_end(&mut head)?;
-    match audio_kind_by_magic(&head) {
+    match f.kind() {
         Some(AudioKind::Open(e)) => Ok(e),
         _ => Err(Error::Unsupported(f.origin.clone())),
     }
@@ -497,7 +493,7 @@ fn import_ebook(
             ..Default::default()
         }
     });
-    let staging = Staging::new(root)?;
+    let staging = Staging::for_books(root)?;
     let staged = staging.path().join("book");
     take(src, &staged, origin, size, meter)?;
     let name = format!(

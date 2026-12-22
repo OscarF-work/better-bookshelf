@@ -24,10 +24,12 @@ export function h(tag, attrs = {}, ...children) {
 }
 
 let toastTimer
-/** Show a short message. `action` ({ label, run }) adds a button, e.g. Undo. */
+/** Show a short message. `action` ({ label, run }) adds a button, e.g. Undo.
+    Returns a function that takes this message away early. */
 export function toast(msg, ms = 3500, action) {
   const t = $('#toast')
-  t.replaceChildren(msg)
+  const text = document.createTextNode(msg)
+  t.replaceChildren(text)
   if (action) {
     t.append(h('button', {
       class: 'toast-action',
@@ -37,6 +39,7 @@ export function toast(msg, ms = 3500, action) {
   t.hidden = false
   clearTimeout(toastTimer)
   toastTimer = setTimeout(() => (t.hidden = true), action ? Math.max(ms, 6000) : ms)
+  return () => { if (text.parentNode === t) t.hidden = true }
 }
 
 export function debounce(fn, ms) {

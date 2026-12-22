@@ -119,9 +119,29 @@ fn delete_book(state: State<AppState>, id: i64) -> CmdResult<()> {
     lock(&state)?.delete_book(id).map_err(err)
 }
 
+/// Save the place in a book. With `at` (ms since 1970) it is recorded as
+/// reached at that time, and only if the book has no newer place; `finished`
+/// then also marks the book finished. Returns whether it was saved.
 #[tauri::command]
-fn set_progress(state: State<AppState>, id: i64, progress: ReadingProgress) -> CmdResult<()> {
-    lock(&state)?.set_progress(id, &progress).map_err(err)
+fn set_progress(
+    state: State<AppState>,
+    id: i64,
+    progress: ReadingProgress,
+    at: Option<i64>,
+    finished: Option<bool>,
+) -> CmdResult<bool> {
+    let mut lib = lock(&state)?;
+    let finished = finished.unwrap_or(false);
+    if let Some(at) = at {
+        return lib
+            .set_progress_at(id, &progress, at, finished)
+            .map_err(err);
+    }
+    lib.set_progress(id, &progress).map_err(err)?;
+    if finished {
+        lib.set_finished(&[id], true).map_err(err)?;
+    }
+    Ok(true)
 }
 
 #[tauri::command]
@@ -415,8 +435,7 @@ fn import_uris(app: &AppHandle, items: &[UriItem]) -> CmdResult<Vec<ImportOutcom
     // Inside the library folder: audiobooks are big, and from here the copies
     // can be moved into place instead of being copied again.
     let staging = scratch(app)?;
-    let mut files: Vec<PathBuf> = Vec::new();
-    for (i, item) in items.iter().enumerate() {
+    let (files, failed) = copy_picks(items, staging.path(), |i, item, dest| {
         if items.len() > 1 {
             let _ = app.emit(
                 "import-progress",
@@ -428,12 +447,36 @@ fn import_uris(app: &AppHandle, items: &[UriItem]) -> CmdResult<Vec<ImportOutcom
                 },
             );
         }
-        let tmp = unused_name(staging.path(), &temp_file_name(&item.name));
-        // Without all its tracks the book would have a hole in it.
-        copy_uri(app, &item.uri, &tmp).map_err(|e| format!("{}: {e}", item.name))?;
-        files.push(tmp);
+        copy_uri(app, &item.uri, dest)
+    });
+    let mut out = run_import(app, &files, Origin::Temporary)?;
+    out.extend(failed);
+    Ok(out)
+}
+
+/// Copy picked files into `dir`. One that can't be read doesn't hold up the
+/// rest; it comes back as a failed import.
+fn copy_picks(
+    items: &[UriItem],
+    dir: &std::path::Path,
+    mut copy: impl FnMut(usize, &UriItem, &std::path::Path) -> std::io::Result<()>,
+) -> (Vec<PathBuf>, Vec<ImportOutcome>) {
+    let (mut files, mut failed) = (Vec::new(), Vec::new());
+    for (i, item) in items.iter().enumerate() {
+        let tmp = unused_name(dir, &temp_file_name(&item.name));
+        match copy(i, item, &tmp) {
+            Ok(()) => files.push(tmp),
+            Err(e) => {
+                // Perhaps half of it was written.
+                let _ = std::fs::remove_file(&tmp);
+                failed.push(ImportOutcome::Failed {
+                    path: item.name.clone(),
+                    error: e.to_string(),
+                });
+            }
+        }
     }
-    run_import(app, &files, Origin::Temporary)
+    (files, failed)
 }
 
 fn scratch(app: &AppHandle) -> CmdResult<Staging> {
@@ -744,4 +787,46 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running the application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_unreadable_pick_does_not_stop_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("picks");
+        std::fs::create_dir(&dir).unwrap();
+        let items: Vec<UriItem> = ["Notes.txt", "lost", "Notes.txt", "More.txt"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| UriItem {
+                uri: format!("content://x/{i}"),
+                name: name.into(),
+            })
+            .collect();
+        let (files, failed) = copy_picks(&items, &dir, |i, item, dest| {
+            std::fs::write(dest, format!("text {i}"))?;
+            match item.name.as_str() {
+                "lost" => Err(std::io::Error::other("the cloud is away")),
+                _ => Ok(()),
+            }
+        });
+        assert_eq!(files.len(), 3);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        match &failed[..] {
+            [ImportOutcome::Failed { path, error }] => {
+                assert_eq!(
+                    (path.as_str(), error.as_str()),
+                    ("lost", "the cloud is away")
+                )
+            }
+            o => panic!("unexpected {o:?}"),
+        }
+        let lib = Mutex::new(Library::open(tmp.path().join("lib")).unwrap());
+        let out = library_core::import::import_paths(&lib, &files, Origin::Temporary, |_| {});
+        assert!(out.iter().all(|o| matches!(o, ImportOutcome::Added { .. })));
+        assert_eq!(out.len(), 3);
+    }
 }

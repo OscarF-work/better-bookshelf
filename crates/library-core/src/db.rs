@@ -244,6 +244,29 @@ pub(crate) fn now() -> String {
         .unwrap_or_default()
 }
 
+pub(crate) fn rfc3339_ms(s: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|t| (t.unix_timestamp_nanos() / 1_000_000) as i64)
+}
+
+pub(crate) fn ms_to_rfc3339(ms: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp_nanos(ms as i128 * 1_000_000)
+        .ok()
+        .and_then(|t| {
+            t.format(&time::format_description::well_known::Rfc3339)
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// Lowercase, drop a leading article, for sorting.
 pub fn sort_key(title: &str) -> String {
     let t = title.trim().to_lowercase();
@@ -759,6 +782,39 @@ impl Library {
         Ok(())
     }
 
+    /// Record a place that was reached at `at_ms` (since 1970), which can be a
+    /// while ago: the audiobook player saves places while the app is closed.
+    /// Stamping those as new would let them beat later listening on another
+    /// device. `finished` also marks the book finished, at that time.
+    ///
+    /// Changes nothing and returns false when the book has a newer place.
+    pub fn set_progress_at(
+        &self,
+        id: i64,
+        p: &ReadingProgress,
+        at_ms: i64,
+        finished: bool,
+    ) -> Result<bool> {
+        let opened = self.get_book(id)?.last_opened_at;
+        // Compared as times: as text, "…05Z" sorts after "…05.1Z".
+        if opened
+            .as_deref()
+            .and_then(rfc3339_ms)
+            .is_some_and(|o| o > at_ms)
+        {
+            return Ok(false);
+        }
+        // A clock that was ahead mustn't make this place win for days.
+        let at = ms_to_rfc3339(at_ms.min(wall_ms()));
+        self.conn.execute(
+            "UPDATE books SET progress_loc = ?1, progress_frac = ?2, last_opened_at = ?3,
+                finished_at = CASE WHEN ?4 THEN COALESCE(finished_at, ?3) ELSE finished_at END
+             WHERE id = ?5",
+            params![p.location, p.fraction.clamp(0.0, 1.0), at, finished, id],
+        )?;
+        Ok(true)
+    }
+
     pub fn mark_opened(&self, id: i64) -> Result<()> {
         self.conn.execute(
             "UPDATE books SET last_opened_at = ?1 WHERE id = ?2",
@@ -1165,6 +1221,45 @@ mod tests {
         );
         assert!(lib.audio_info(1).is_err());
         assert_eq!(lib.audio_track_path(1, 0).unwrap(), None);
+    }
+
+    #[test]
+    fn a_place_from_earlier_keeps_its_time_and_never_beats_a_newer_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(tmp.path()).unwrap();
+        let id = lib
+            .insert_book(
+                &BookMetadata::default(),
+                Format::Audio,
+                Path::new("/x"),
+                "h",
+                1,
+            )
+            .unwrap()
+            .id;
+        let place = |ms: i64| ReadingProgress {
+            location: format!("t:{ms}"),
+            fraction: 0.5,
+        };
+        // Whole seconds and fractions compare as times, not as text.
+        let at = 1_700_000_005_000;
+        assert!(lib.set_progress_at(id, &place(1), at, false).unwrap());
+        assert!(lib.set_progress_at(id, &place(2), at + 100, true).unwrap());
+        assert!(!lib.set_progress_at(id, &place(3), at, true).unwrap());
+        let b = lib.get_book(id).unwrap();
+        assert_eq!(b.progress.unwrap().location, "t:2");
+        assert_eq!(b.last_opened_at.as_deref(), Some("2023-11-14T22:13:25.1Z"));
+        assert_eq!(b.finished_at, b.last_opened_at);
+
+        // A time in the future counts as now.
+        assert!(lib
+            .set_progress_at(id, &place(4), wall_ms() + 9_000_000, false)
+            .unwrap());
+        lib.set_progress(id, &place(5)).unwrap();
+        let opened = lib.get_book(id).unwrap().last_opened_at.unwrap();
+        assert!(rfc3339_ms(&opened).unwrap() <= wall_ms());
+        assert!(!lib.set_progress_at(id, &place(6), at, false).unwrap());
+        assert!(lib.set_progress_at(id + 1, &place(6), at, false).is_err());
     }
 
     #[test]
