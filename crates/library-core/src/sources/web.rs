@@ -23,7 +23,8 @@
 //! A rule is a CSS selector, optionally followed by `@attribute`. Without an
 //! attribute, text fields take the element's text, `cover` takes `src`, and
 //! links take `href`. A rule that is only `@attribute` reads the item element
-//! itself.
+//! itself. `@text` reads the element's text, for XML feeds that hold an address
+//! as text (`<guid>https://…</guid>`) instead of in an attribute.
 //!
 //! Search pages are read with `results`. A result's `link` opens its book
 //! page, which is read with `book`. The app marks book page addresses with a
@@ -35,6 +36,7 @@ use serde::{Deserialize, Serialize};
 
 use super::opds::{format_for_mime, preference, Acquisition, Feed, FeedEntry};
 use crate::error::{Error, Result};
+use crate::formats::audio::AUDIO_EXTENSIONS;
 use crate::formats::Format;
 
 /// Rules for a page that lists books (search results or a catalog page).
@@ -115,11 +117,15 @@ impl Rule {
             Some((s, a)) => (s.trim(), Some(a.to_ascii_lowercase())),
             None => (text, None),
         };
-        let attr = attr.or(match default {
-            Reads::Text => None,
-            Reads::Src => Some("src".into()),
-            Reads::Href => Some("href".into()),
-        });
+        let attr = match attr {
+            Some(a) if a == "text" => None,
+            Some(a) => Some(a),
+            None => match default {
+                Reads::Text => None,
+                Reads::Src => Some("src".into()),
+                Reads::Href => Some("href".into()),
+            },
+        };
         let sel =
             if sel_text.is_empty() {
                 None
@@ -207,6 +213,15 @@ fn split_attr(text: &str) -> Option<(&str, &str)> {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'));
     ok.then(|| (&text[..i], name))
+}
+
+/// A summary as plain text. Feeds often hold escaped HTML ("Read by&lt;br&gt;…").
+fn summary_text(s: String) -> String {
+    if s.contains('<') && s.contains('>') {
+        text_of(Html::parse_fragment(&s).root_element())
+    } else {
+        s
+    }
 }
 
 fn text_of(el: ElementRef) -> String {
@@ -311,7 +326,63 @@ pub fn decode(body: &[u8], content_type: &str) -> String {
         .and_then(|l| encoding_rs::Encoding::for_label(l.as_bytes()))
         .unwrap_or(encoding_rs::UTF_8);
     let (text, _, _) = enc.decode(body);
-    text.into_owned()
+    let text = text.into_owned();
+    if is_xml(&text) {
+        close_empty_tags(&text)
+    } else {
+        text
+    }
+}
+
+/// An XML feed or API answer, as opposed to a web page (XHTML included).
+fn is_xml(text: &str) -> bool {
+    let start = text.trim_start_matches('\u{feff}').trim_start();
+    let head: String = start.chars().take(1000).collect::<String>().to_lowercase();
+    head.starts_with("<?xml") && !head.contains("<html")
+}
+
+/// Write `<x/>` as `<x></x>`. The HTML reader ignores the slash, so an empty
+/// XML element would swallow everything after it.
+fn close_empty_tags(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len() + xml.len() / 16);
+    let mut rest = xml;
+    while let Some(i) = rest.find('<') {
+        out.push_str(&rest[..i]);
+        rest = &rest[i..];
+        let named = rest[1..].starts_with(|c: char| c.is_alphabetic() || c == '_');
+        if !named {
+            // An end tag, comment or declaration: step over the bracket.
+            out.push('<');
+            rest = &rest[1..];
+            continue;
+        }
+        let name_len = rest[1..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '/' | '>' | '<'))
+            .unwrap_or(0);
+        let mut quote = None;
+        let end = rest.char_indices().skip(1).find_map(|(i, c)| {
+            match (quote, c) {
+                (Some(q), c) if c == q => quote = None,
+                (None, '"' | '\'') => quote = Some(c),
+                (None, '>') => return Some(i),
+                _ => {}
+            }
+            None
+        });
+        let Some(end) = end else { break };
+        if rest[..end].ends_with('/') {
+            let name = &rest[1..1 + name_len];
+            out.push_str(&rest[..end - 1]);
+            out.push_str("></");
+            out.push_str(name);
+            out.push('>');
+        } else {
+            out.push_str(&rest[..=end]);
+        }
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn charset_param(ct: &str) -> Option<String> {
@@ -410,6 +481,9 @@ fn guess_format(type_attr: Option<&str>, url: &str, text: &str) -> (String, Opti
         })
         .unwrap_or_default()
         .to_ascii_lowercase();
+    if let Some(m) = type_attr.and_then(audio_type) {
+        return (m.to_string(), Some(Format::Audio));
+    }
     let from_token = |t: &str| -> Option<Format> {
         Some(match t {
             "epub" | "epub3" => Format::Epub,
@@ -421,6 +495,7 @@ fn guess_format(type_attr: Option<&str>, url: &str, text: &str) -> (String, Opti
             "cbz" => Format::Cbz,
             "cbr" => Format::Cbr,
             "txt" => Format::Txt,
+            _ if AUDIO_EXTENSIONS.contains(&t) => Format::Audio,
             _ => return None,
         })
     };
@@ -439,7 +514,11 @@ fn guess_format(type_attr: Option<&str>, url: &str, text: &str) -> (String, Opti
             .split(|c: char| !c.is_ascii_alphanumeric())
             .find_map(from_token)
     });
+    // An audiobook as a zip of its chapters. The importer checks what's inside.
+    let zip = name.ends_with(".zip") && f.is_none_or(|f| f == Format::Audio);
     match f {
+        _ if zip => (AUDIO_ZIP.to_string(), Some(Format::Audio)),
+        Some(Format::Audio) => (audio_mime(&name, text).to_string(), f),
         Some(f) => (mime_for(f).to_string(), Some(f)),
         None => (
             type_attr
@@ -449,6 +528,37 @@ fn guess_format(type_attr: Option<&str>, url: &str, text: &str) -> (String, Opti
                 .to_string(),
             None,
         ),
+    }
+}
+
+const AUDIO_ZIP: &str = "application/zip";
+const M4B: &str = "audio/mp4";
+
+/// The type of a single audio file, from its name, else the link's text.
+fn audio_mime(name: &str, text: &str) -> &'static str {
+    let text = text.to_ascii_lowercase();
+    let mp4 = |s: &str| {
+        s.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|t| t == "m4b" || t == "m4a")
+    };
+    let named = name
+        .rsplit('.')
+        .next()
+        .is_some_and(|e| AUDIO_EXTENSIONS.contains(&e));
+    if mp4(if named { name } else { &text }) {
+        M4B
+    } else {
+        "audio/mpeg"
+    }
+}
+
+/// A link's `type` attribute, if it names audio.
+fn audio_type(t: &str) -> Option<&'static str> {
+    let t = t.split(';').next()?.trim().to_ascii_lowercase();
+    match t.as_str() {
+        "audio/mp4" | "audio/x-m4b" | "audio/x-m4a" | "audio/m4b" | "audio/m4a" => Some(M4B),
+        t if t.starts_with("audio/") => Some("audio/mpeg"),
+        _ => None,
     }
 }
 
@@ -488,8 +598,16 @@ fn downloads(rule: &Rule, scope: ElementRef, base: &url::Url) -> Vec<Acquisition
             break;
         }
     }
+    // One M4B is the whole book with its chapters, so it goes first. Several
+    // are parts of a long book, and then the zip is the only complete one.
+    let one_m4b = out.iter().filter(|a| a.mime == M4B).count() == 1;
+    let audio_rank = |a: &Acquisition| match a.mime.as_str() {
+        M4B if one_m4b => 0,
+        AUDIO_ZIP => 1,
+        _ => 2,
+    };
     // Stable: the page's own order wins among equally good formats.
-    out.sort_by_key(|a| preference(a.format));
+    out.sort_by_key(|a| (preference(a.format), audio_rank(a)));
     out
 }
 
@@ -559,7 +677,7 @@ pub fn parse_results(
                 .summary
                 .as_ref()
                 .and_then(|s| s.first(item))
-                .map(|s| clip(s, MAX_SUMMARY)),
+                .map(|s| clip(summary_text(s), MAX_SUMMARY)),
             thumbnail: r
                 .cover
                 .as_ref()
@@ -624,7 +742,7 @@ pub fn parse_book(
             .and_then(|s| s.first(root))
             .or_else(|| meta(&doc, "meta[property='og:description']"))
             .or_else(|| meta(&doc, "meta[name='description']"))
-            .map(|s| clip(s, MAX_SUMMARY)),
+            .map(|s| clip(summary_text(s), MAX_SUMMARY)),
         thumbnail: b
             .cover
             .as_ref()
@@ -708,6 +826,102 @@ mod tests {
             Some(Format::Epub)
         );
         assert_eq!(g(None, "https://a/get?id=7", "Download"), None);
+    }
+
+    #[test]
+    fn guesses_audio() {
+        let g = |t: Option<&str>, u: &str, x: &str| guess_format(t, u, x);
+        let audio = |m: &str| (m.to_string(), Some(Format::Audio));
+        assert_eq!(g(None, "https://a/b/book.m4b", ""), audio("audio/mp4"));
+        assert_eq!(g(None, "https://a/b/01.mp3", ""), audio("audio/mpeg"));
+        assert_eq!(
+            g(None, "https://a/b/x_64kb_mp3.zip", ""),
+            audio("application/zip")
+        );
+        assert_eq!(
+            g(
+                None,
+                "https://a/c/formats=64KBPS%20MP3&file=/a.poem.zip",
+                "MP3"
+            ),
+            audio("application/zip")
+        );
+        assert_eq!(
+            g(None, "https://a/get?id=7", "Download M4B (89MB)"),
+            audio("audio/mp4")
+        );
+        assert_eq!(
+            g(Some("audio/mpeg"), "https://a/get?id=7", ""),
+            audio("audio/mpeg")
+        );
+        // A zipped ebook is still that ebook's format.
+        assert_eq!(g(None, "https://a/x.fb2.zip", "").1, Some(Format::Fbz));
+        assert_eq!(g(None, "https://a/x.epub.zip", "").1, Some(Format::Epub));
+    }
+
+    #[test]
+    fn orders_audio_downloads() {
+        let first = |links: &str| {
+            let rules = BookRules {
+                downloads: "a".into(),
+                ..Default::default()
+            };
+            parse_book(links.as_bytes(), "text/html", "https://a.example/", &rules)
+                .unwrap()
+                .entries[0]
+                .acquisitions[0]
+                .url
+                .clone()
+        };
+        assert_eq!(
+            first("<a href=b.zip>zip</a><a href=b.m4b>m4b</a>"),
+            "https://a.example/b.m4b"
+        );
+        assert_eq!(
+            first("<a href=b1.m4b>1</a><a href=b2.m4b>2</a><a href=b.zip>zip</a>"),
+            "https://a.example/b.zip",
+            "a long book split into M4B parts"
+        );
+    }
+
+    #[test]
+    fn closes_empty_xml_tags() {
+        assert_eq!(
+            close_empty_tags("<a><b/><c d=\"x>/\" />t</a><!-- it's --><e/>"),
+            "<a><b></b><c d=\"x>/\" ></c>t</a><!-- it's --><e></e>"
+        );
+        assert_eq!(close_empty_tags("1 < 2 <b"), "1 < 2 <b");
+        let page = "<!doctype html><p>a<br/>b";
+        assert_eq!(decode(page.as_bytes(), "text/html"), page);
+    }
+
+    #[test]
+    fn reads_links_and_summaries_from_xml_text() {
+        let xml = "<?xml version=\"1.0\"?><rss><channel><item><title>Emma</title>\
+            <description>Read by&lt;br&gt; &lt;b&gt;someone&lt;/b&gt;</description>\
+            <guid>https://a.example/emma</guid></item></channel></rss>";
+        let rules = ResultsRules {
+            item: "item".into(),
+            title: Some("title".into()),
+            summary: Some("description".into()),
+            link: Some("guid @text".into()),
+            ..Default::default()
+        };
+        let f = parse_results(
+            xml.as_bytes(),
+            "text/xml",
+            "https://a.example/rss",
+            &rules,
+            true,
+        )
+        .unwrap();
+        let e = &f.entries[0];
+        assert_eq!(e.title, "Emma");
+        assert_eq!(e.summary.as_deref(), Some("Read by someone"));
+        assert_eq!(
+            e.navigation.as_deref(),
+            Some("https://a.example/emma#bookshelf-book")
+        );
     }
 
     #[test]

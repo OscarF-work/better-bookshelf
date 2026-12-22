@@ -1,0 +1,18 @@
+{
+  "id": "storynory-audiobooks",
+  "name": "Storynory",
+  "description": "Free audio stories for children, one MP3 each: fairy tales, myths and originals.",
+  "version": "1",
+  "homepage": "https://www.storynory.com",
+  "kind": "web",
+  "search": "https://www.storynory.com/search/?q={searchTerms}",
+  "results": {
+    "item": "main ul > li",
+    "title": "h2",
+    "link": "a"
+  },
+  "book": {
+    "title": "h1",
+    "downloads": "a[href$='.mp3']"
+  }
+}

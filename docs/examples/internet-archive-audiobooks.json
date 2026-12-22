@@ -1,0 +1,20 @@
+{
+  "id": "internet-archive-audiobooks",
+  "name": "Internet Archive audiobooks",
+  "description": "English LibriVox recordings on the Internet Archive. Search by title, author, reader or subject. The most downloaded come first.",
+  "version": "1",
+  "homepage": "https://archive.org/details/librivoxaudio",
+  "kind": "web",
+  "catalog": "https://archive.org/advancedsearch.php?q=collection%3Alibrivoxaudio+AND+language%3A%28eng+OR+English%29&sort%5B%5D=downloads+desc&rows=50&output=rss",
+  "search": "https://archive.org/advancedsearch.php?q=collection%3Alibrivoxaudio+AND+language%3A%28eng+OR+English%29+AND+%28{searchTerms}%29&sort%5B%5D=downloads+desc&rows=50&output=rss",
+  "results": {
+    "item": "channel > item",
+    "title": "title",
+    "link": "guid @text"
+  },
+  "book": {
+    "title": "h1 [itemprop='name'], .item-title [itemprop='name']",
+    "authors": "[itemprop='creator'] a",
+    "downloads": ".item-download-options a.format-summary[href$='.m4b'], .item-download-options a.format-summary[href*='formats=64KBPS']"
+  }
+}

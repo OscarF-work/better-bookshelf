@@ -446,7 +446,17 @@ impl SourceRegistry {
                     .ok_or_else(|| Error::Invalid("this catalog's search link is invalid".into()))?
             }
         };
-        self.browse(id, Some(&url))
+        match self.browse(id, Some(&url)) {
+            // Some sites answer "nothing found" with a 404.
+            Err(Error::Network(e)) if m.kind == SourceKind::Web && e.contains("error 404") => {
+                Ok(Feed {
+                    url,
+                    title: m.name,
+                    ..Default::default()
+                })
+            }
+            r => r,
+        }
     }
 
     fn discover_search(
@@ -789,6 +799,81 @@ mod tests {
         );
         assert!(seen.iter().all(|r| r.contains("ookie: session=abc")));
         assert!(seen[0].contains("text/html"));
+    }
+
+    #[test]
+    fn a_web_search_that_answers_404_found_nothing() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut c, _) = l.accept().unwrap();
+                let _ = c.read(&mut [0u8; 4096]).unwrap();
+                c.write_all(
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            }
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = SourceRegistry::open(tmp.path()).unwrap();
+        reg.install(&format!(
+            r#"{{"id":"site","name":"Site","kind":"web",
+              "search":"{base}/search?q={{searchTerms}}",
+              "results":{{"item":"li","downloads":"a"}}}}"#
+        ))
+        .unwrap();
+        let f = reg.search("site", "zzz").unwrap();
+        assert!(f.entries.is_empty());
+        // A page that isn't a search still says it's missing.
+        assert!(reg.browse("site", Some(&format!("{base}/gone"))).is_err());
+        h.join().unwrap();
+    }
+
+    /// archive.org makes a book's zip on the fly, from an address that ends in
+    /// a script's name.
+    #[test]
+    fn a_zip_of_chapters_from_a_script_keeps_its_type() {
+        use std::io::{Read, Write};
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for n in ["01.mp3", "02.mp3"] {
+            z.start_file(n, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            z.write_all(b"ID3").unwrap();
+        }
+        let body = z.finish().unwrap().into_inner();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.read(&mut [0u8; 4096]).unwrap();
+            write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            c.write_all(&body).unwrap();
+        });
+        let tmp = tempfile::tempdir().unwrap();
+        let reg = SourceRegistry::open(tmp.path()).unwrap();
+        reg.install(&format!(
+            r#"{{"id":"site","name":"Site","kind":"web","catalog":"{base}/",
+              "results":{{"item":"li","downloads":"a"}}}}"#
+        ))
+        .unwrap();
+        let p = reg
+            .download(
+                "site",
+                &format!("{base}/zip_dir.php?file=/x.zip"),
+                "Emma",
+                "application/zip",
+                &tmp.path().join("dl"),
+            )
+            .unwrap();
+        assert_eq!(p.file_name().unwrap(), "Emma.zip");
+        h.join().unwrap();
     }
 
     #[test]
