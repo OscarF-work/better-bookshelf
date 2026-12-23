@@ -2180,11 +2180,44 @@ export async function showDetails(id) {
       h('dt', {}, 'Format'), h('dd', {}, `${isAudio(book) ? 'Audiobook' : book.format.toUpperCase()}, ${fmtSize(book.file_size)}`),
       h('dt', {}, 'Added'), h('dd', {}, new Date(book.added_at).toLocaleDateString()),
       book.finished_at ? [h('dt', {}, 'Finished'), h('dd', {}, new Date(book.finished_at).toLocaleDateString())] : null),
+    h('section', { class: 'details-cover', 'aria-labelledby': 'details-cover-title' },
+      h('div', {},
+        h('h3', { id: 'details-cover-title' }, 'Cover'),
+        book.custom_cover
+          ? h('button', { class: 'quiet-link', onclick: () => changeCover(book, () => api.clearCustomCover(book.id), 'Original cover restored') }, 'Go back to the original')
+          : h('span', { class: 'muted' }, 'PNG or JPEG, up to 20 MB')),
+      h('button', { onclick: () => uploadCover(book) }, 'Upload image')),
     h('p', { class: 'details-foot' },
       h('button', { class: 'quiet-link', onclick: () => setHidden([book.id], !book.hidden) }, book.hidden ? 'Unhide' : 'Hide from library'),
       h('button', { class: 'danger', onclick: () => removeBook(book) }, 'Delete from library')),
   ].filter(Boolean))
   $('#details').hidden = false
+}
+
+async function uploadCover(book) {
+  let path
+  try {
+    path = await api.pickCover()
+  } catch (e) {
+    toast(`Could not open the file picker: ${e}`)
+    return
+  }
+  if (path) await changeCover(book, () => api.setCustomCover(book.id, path), 'Cover updated')
+}
+
+async function changeCover(book, change, done) {
+  try {
+    await change()
+  } catch (e) {
+    toast(`Could not change the cover: ${e}`, 6000)
+    return
+  }
+  toast(done)
+  await refresh()
+  if ($('#details').hidden || state.selected?.id !== book.id) return
+  await showDetails(book.id)
+  // The cover is at the top, and may have scrolled out of sight.
+  $('#details').scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 function detailsMenu(book, at) {

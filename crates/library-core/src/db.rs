@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 use crate::formats::Format;
@@ -147,6 +148,15 @@ CREATE TABLE audio_chapters (
     PRIMARY KEY (book_id, idx)
 ) WITHOUT ROWID;
 "#;
+
+/// Covers the reader picked (0.7.2). They're shown instead of `cover_path`,
+/// which stays, so the book's own cover can come back.
+const MIGRATION_7: &str = r#"
+ALTER TABLE books ADD COLUMN custom_cover_path TEXT;
+"#;
+
+/// Largest picture accepted as a custom cover.
+pub const MAX_CUSTOM_COVER_BYTES: u64 = 20 << 20;
 
 /// A book ready to be added: its files wait in a staging folder.
 pub(crate) struct NewBook {
@@ -357,6 +367,7 @@ impl Library {
             (4, MIGRATION_4),
             (5, MIGRATION_5),
             (6, MIGRATION_6),
+            (7, MIGRATION_7),
         ] {
             if version < target {
                 self.conn.execute_batch(&format!(
@@ -771,6 +782,82 @@ impl Library {
         self.get_book(id)
     }
 
+    /// Show this PNG or JPEG as the book's cover. The book's own cover, if it
+    /// has one, is kept for [`Self::clear_custom_cover`].
+    pub fn set_custom_cover(&self, id: i64, image: &[u8]) -> Result<Book> {
+        let ext = if image.starts_with(b"\x89PNG\r\n\x1a\n") {
+            "png"
+        } else if image.starts_with(b"\xFF\xD8\xFF") {
+            "jpg"
+        } else {
+            return Err(Error::Invalid("a cover must be a PNG or JPEG image".into()));
+        };
+        if image.len() as u64 > MAX_CUSTOM_COVER_BYTES {
+            return Err(Error::Invalid(format!(
+                "the image is larger than {} MB",
+                MAX_CUSTOM_COVER_BYTES >> 20
+            )));
+        }
+        let old = self.custom_cover_path(id)?;
+        // Named after its contents: the UI keeps pictures by their address, so
+        // a new picture needs a new one.
+        let digest: String = Sha256::digest(image)[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let path = self.covers_dir().join(format!("{id}-{digest}.{ext}"));
+        let saved = std::fs::write(&path, image)
+            .map_err(Error::from)
+            .and_then(|()| self.store_custom_cover(id, Some(&path)));
+        // Whichever of the two isn't used now goes, unless they're the same.
+        let unused = if saved.is_ok() {
+            old.filter(|p| *p != path)
+        } else {
+            Some(path).filter(|p| old.as_ref() != Some(p))
+        };
+        if let Some(p) = unused {
+            self.remove_cover(&p);
+        }
+        saved?;
+        self.get_book(id)
+    }
+
+    /// Go back to the cover the book came with, or to none.
+    pub fn clear_custom_cover(&self, id: i64) -> Result<Book> {
+        let old = self.custom_cover_path(id)?;
+        self.store_custom_cover(id, None)?;
+        if let Some(p) = old {
+            self.remove_cover(&p);
+        }
+        self.get_book(id)
+    }
+
+    fn custom_cover_path(&self, id: i64) -> Result<Option<PathBuf>> {
+        self.conn
+            .query_row(
+                "SELECT custom_cover_path FROM books WHERE id = ?1",
+                [id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .map(|p| p.map(PathBuf::from))
+            .ok_or(Error::NotFound(id))
+    }
+
+    fn store_custom_cover(&self, id: i64, path: Option<&Path>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE books SET custom_cover_path = ?1 WHERE id = ?2",
+            params![path.map(|p| p.to_string_lossy()), id],
+        )?;
+        Ok(())
+    }
+
+    fn remove_cover(&self, path: &Path) {
+        if is_inside(path, &self.root) {
+            remove_file_logged(path);
+        }
+    }
+
     pub fn set_progress(&self, id: i64, p: &ReadingProgress) -> Result<()> {
         let n = self.conn.execute(
             "UPDATE books SET progress_loc = ?1, progress_frac = ?2, last_opened_at = ?3 WHERE id = ?4",
@@ -895,7 +982,7 @@ impl Library {
         Ok(v)
     }
 
-    /// Remove a book from the library, deleting its file and cover if they
+    /// Remove a book from the library, deleting its file and covers if they
     /// live inside the library folder.
     pub fn delete_book(&self, id: i64) -> Result<()> {
         let book = self.get_book(id)?;
@@ -908,6 +995,11 @@ impl Library {
         } else {
             vec![PathBuf::from(&book.path)]
         };
+        let covers: [Option<String>; 2] = self.conn.query_row(
+            "SELECT cover_path, custom_cover_path FROM books WHERE id = ?1",
+            [id],
+            |r| Ok([r.get(0)?, r.get(1)?]),
+        )?;
         if self.conn.execute("DELETE FROM books WHERE id = ?1", [id])? == 0 {
             return Err(Error::NotFound(id));
         }
@@ -933,10 +1025,8 @@ impl Library {
                 }
             }
         }
-        if let Some(c) = book.cover_path.map(PathBuf::from) {
-            if inside(&c) {
-                remove_file_logged(&c);
-            }
+        for c in covers.into_iter().flatten() {
+            self.remove_cover(Path::new(&c));
         }
         Ok(())
     }
@@ -989,6 +1079,7 @@ fn row_to_book(r: &Row) -> rusqlite::Result<Book> {
     let fmt: String = r.get("format")?;
     let loc: Option<String> = r.get("progress_loc")?;
     let frac: Option<f64> = r.get("progress_frac")?;
+    let custom_cover: Option<String> = r.get("custom_cover_path")?;
     Ok(Book {
         id: r.get("id")?,
         title: r.get("title")?,
@@ -1000,7 +1091,8 @@ fn row_to_book(r: &Row) -> rusqlite::Result<Book> {
         series: r.get("series")?,
         series_index: r.get("series_index")?,
         path: r.get("path")?,
-        cover_path: r.get("cover_path")?,
+        custom_cover: custom_cover.is_some(),
+        cover_path: custom_cover.or(r.get("cover_path")?),
         file_hash: r.get("file_hash")?,
         file_size: r.get("file_size")?,
         added_at: r.get("added_at")?,
@@ -1155,7 +1247,7 @@ mod tests {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 6);
+        assert_eq!(v, 7);
         assert!(lib.annotations(1).unwrap().is_empty());
         assert!(lib.shelves().unwrap().is_empty());
     }
@@ -1260,6 +1352,101 @@ mod tests {
         assert!(rfc3339_ms(&opened).unwrap() <= wall_ms());
         assert!(!lib.set_progress_at(id, &place(6), at, false).unwrap());
         assert!(lib.set_progress_at(id + 1, &place(6), at, false).is_err());
+    }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nfirst";
+    const JPEG: &[u8] = b"\xFF\xD8\xFF\xE0second";
+
+    /// A library with one book, and its own cover if `cover` is given.
+    fn with_book(cover: Option<&[u8]>) -> (tempfile::TempDir, Library, Book) {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = Library::open(tmp.path()).unwrap();
+        let meta = BookMetadata {
+            cover: cover.map(|c| (c.to_vec(), "gif".into())),
+            ..Default::default()
+        };
+        let path = tmp.path().join("books/1/t.epub");
+        let book = lib.insert_book(&meta, Format::Epub, &path, "h", 1).unwrap();
+        (tmp, lib, book)
+    }
+
+    fn covers(lib: &Library) -> usize {
+        std::fs::read_dir(lib.covers_dir()).unwrap().count()
+    }
+
+    fn shown(b: &Book) -> Vec<u8> {
+        std::fs::read(b.cover_path.as_ref().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_custom_cover_replaces_the_one_before_it() {
+        let (_tmp, lib, book) = with_book(None);
+        assert!(!book.custom_cover);
+
+        let first = lib.set_custom_cover(book.id, PNG).unwrap();
+        assert!(first.custom_cover);
+        assert_eq!(shown(&first), PNG);
+        assert!(first.cover_path.as_ref().unwrap().ends_with(".png"));
+
+        // A new address each time: the webview keeps pictures by address.
+        let second = lib.set_custom_cover(book.id, JPEG).unwrap();
+        assert_eq!(shown(&second), JPEG);
+        assert!(second.cover_path.as_ref().unwrap().ends_with(".jpg"));
+        assert_ne!(first.cover_path, second.cover_path);
+        assert_eq!(covers(&lib), 1);
+
+        // The same picture again is still there afterwards.
+        let again = lib.set_custom_cover(book.id, JPEG).unwrap();
+        assert_eq!(shown(&again), JPEG);
+    }
+
+    #[test]
+    fn the_books_own_cover_comes_back() {
+        let (_tmp, lib, book) = with_book(Some(b"GIF89a"));
+        lib.set_custom_cover(book.id, PNG).unwrap();
+        let back = lib.clear_custom_cover(book.id).unwrap();
+        assert_eq!(back.cover_path, book.cover_path);
+        assert_eq!(shown(&back), b"GIF89a");
+        assert!(!back.custom_cover);
+        assert_eq!(covers(&lib), 1);
+
+        // Without one of its own, the book has no cover again.
+        let (_tmp, lib, book) = with_book(None);
+        lib.set_custom_cover(book.id, PNG).unwrap();
+        assert_eq!(lib.clear_custom_cover(book.id).unwrap().cover_path, None);
+        assert_eq!(covers(&lib), 0);
+    }
+
+    #[test]
+    fn only_png_and_jpeg_become_covers() {
+        let (_tmp, lib, book) = with_book(Some(b"GIF89a"));
+        for bad in [&b"GIF89a"[..], b"<svg/>", b"%PDF-1.7", b"\x89PNG", b""] {
+            assert!(lib.set_custom_cover(book.id, bad).is_err(), "{bad:?}");
+        }
+        assert!(lib.set_custom_cover(book.id + 1, PNG).is_err());
+        assert!(lib.clear_custom_cover(book.id + 1).is_err());
+        let b = lib.get_book(book.id).unwrap();
+        assert_eq!((b.cover_path, b.custom_cover), (book.cover_path, false));
+        assert_eq!(covers(&lib), 1);
+    }
+
+    #[test]
+    fn a_huge_image_is_refused() {
+        let (_tmp, lib, book) = with_book(None);
+        let mut image = PNG.to_vec();
+        image.resize(MAX_CUSTOM_COVER_BYTES as usize, 0);
+        lib.set_custom_cover(book.id, &image).unwrap();
+        image.push(0);
+        let e = lib.set_custom_cover(book.id, &image).unwrap_err();
+        assert_eq!(e.to_string(), "the image is larger than 20 MB");
+    }
+
+    #[test]
+    fn deleting_a_book_deletes_both_covers() {
+        let (_tmp, lib, book) = with_book(Some(b"GIF89a"));
+        lib.set_custom_cover(book.id, PNG).unwrap();
+        lib.delete_book(book.id).unwrap();
+        assert_eq!(covers(&lib), 0);
     }
 
     #[test]

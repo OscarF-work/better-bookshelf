@@ -60,13 +60,14 @@ On Linux, playback uses GStreamer. The `.deb` installs what it needs; on Fedora 
 - Series: books whose details name the same series stack into one pile, with the next book to read in front. Open a stack to see the series in reading order, with Continue for the next book. Turn stacking off with the stack button in the toolbar. Select books and choose Put in a series to make or join a series and number them; drag books within an open series (or use Earlier and Later) to change the order. Series in the sidebar lists them all.
 - Select several books with Ctrl/⌘-click, Shift-click, dragging a box across covers, the Select button, or a long-press on a phone. Then add them to a shelf, move them between shelves, hide them, mark them finished, tag or delete them.
 - Drag books onto a shelf in the sidebar (hold Shift to move them from the shelf you're in). Drag shelves to reorder them.
+- Give a book your own cover: open its details and choose Upload image under Cover (PNG or JPEG, up to 20 MB). The original is kept, so you can go back to it.
 - Right-click a book, a shelf or an empty spot for its options; on a phone use the ⋯ button or a long-press.
 - Hidden books stay out of All books, shelves and search until you unhide them from Hidden.
 - Ctrl/⌘+A selects everything shown, Esc clears the selection, Delete deletes it after asking.
 
 ## Sync
 
-Keep your place, highlights, notes, bookmarks, shelves, series, finished and hidden books and edited book details the same on every device. Click **Sync** at the bottom of the sidebar and choose where to sync:
+Keep your place, highlights, notes, bookmarks, shelves, series, finished and hidden books and edited book details the same on every device. Covers you upload stay on the device you added them on. Click **Sync** at the bottom of the sidebar and choose where to sync:
 
 - **Google Drive**: sign in with Google; files go to a hidden app folder only Better Bookshelf can see. Available in builds made with a Google OAuth client (see below).
 - **WebDAV server**: Nextcloud, ownCloud, Koofr, Synology and others. Works on desktop and Android.
