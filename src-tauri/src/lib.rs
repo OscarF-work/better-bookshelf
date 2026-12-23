@@ -8,7 +8,7 @@ mod updates;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use library_core::db::{BookQuery, MetadataPatch};
+use library_core::db::{BookQuery, MetadataPatch, MAX_CUSTOM_COVER_BYTES};
 use library_core::formats::audio::AUDIO_EXTENSIONS;
 use library_core::import::{ImportOutcome, ImportProgress, Origin};
 use library_core::sources::{Feed, SourceInfo, SourceRegistry};
@@ -112,6 +112,36 @@ fn audio_server(app: &AppHandle) -> Option<&audio_server::AudioServer> {
 #[tauri::command]
 fn update_metadata(state: State<AppState>, id: i64, patch: MetadataPatch) -> CmdResult<Book> {
     lock(&state)?.update_metadata(id, &patch).map_err(err)
+}
+
+/// Use a picked PNG or JPEG as a book's cover. `path` is a content:// URI on
+/// Android.
+#[tauri::command]
+async fn set_custom_cover(app: AppHandle, id: i64, path: String) -> CmdResult<Book> {
+    use std::io::Read;
+    tauri::async_runtime::spawn_blocking(move || {
+        let file = if path.starts_with("content://") {
+            open_uri(&app, &path)
+        } else {
+            std::fs::File::open(&path)
+        };
+        let mut image = Vec::new();
+        // One byte over the limit is enough for the library to refuse it.
+        file.map_err(err)?
+            .take(MAX_CUSTOM_COVER_BYTES + 1)
+            .read_to_end(&mut image)
+            .map_err(err)?;
+        lock(&app.state::<AppState>())?
+            .set_custom_cover(id, &image)
+            .map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
+#[tauri::command]
+fn clear_custom_cover(state: State<AppState>, id: i64) -> CmdResult<Book> {
+    lock(&state)?.clear_custom_cover(id).map_err(err)
 }
 
 #[tauri::command]
@@ -499,8 +529,9 @@ fn unused_name(dir: &std::path::Path, name: &str) -> PathBuf {
     path
 }
 
-fn copy_uri(app: &AppHandle, uri: &str, dest: &std::path::Path) -> std::io::Result<()> {
-    use std::io::{Error, Read};
+/// Open a file the platform only exposes as a content:// URI.
+fn open_uri(app: &AppHandle, uri: &str) -> std::io::Result<std::fs::File> {
+    use std::io::Error;
     use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
     if !uri.starts_with("content://") {
         return Err(Error::other(format!("not a content URI: {uri}")));
@@ -508,7 +539,12 @@ fn copy_uri(app: &AppHandle, uri: &str, dest: &std::path::Path) -> std::io::Resu
     let path: FilePath = uri.parse().map_err(Error::other)?;
     let mut opts = OpenOptions::new();
     opts.read(true);
-    let mut src = app.fs().open(path, opts)?;
+    app.fs().open(path, opts)
+}
+
+fn copy_uri(app: &AppHandle, uri: &str, dest: &std::path::Path) -> std::io::Result<()> {
+    use std::io::{Error, Read};
+    let mut src = open_uri(app, uri)?;
     let mut dst = std::fs::File::create(dest)?;
     let mut head = Vec::new();
     (&mut src).take(12).read_to_end(&mut head)?;
@@ -735,6 +771,8 @@ pub fn run() {
             get_book,
             audio_info,
             update_metadata,
+            set_custom_cover,
+            clear_custom_cover,
             delete_book,
             set_progress,
             mark_opened,

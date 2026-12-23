@@ -7,6 +7,8 @@ export const api = {
   listBooks: query => invoke('list_books', { query }),
   getBook: id => invoke('get_book', { id }),
   updateMetadata: (id, patch) => invoke('update_metadata', { id, patch }),
+  setCustomCover: (id, path) => invoke('set_custom_cover', { id, path }),
+  clearCustomCover: id => invoke('clear_custom_cover', { id }),
   deleteBook: id => invoke('delete_book', { id }),
   /** `at` (epoch ms): when the place was reached, if not now. It is then only
       saved over an older one. Resolves to whether it was saved. */
@@ -45,6 +47,7 @@ export const api = {
     multiple: true,
     filters: extensions?.length ? [{ name: 'Books and audiobooks', extensions }] : undefined,
   }),
+  pickCover: () => T.dialog.open({ multiple: false, filters: [{ name: 'PNG or JPEG image', extensions: ['png', 'jpg', 'jpeg'] }] }),
   pickFolder: () => T.dialog.open({ directory: true }),
   sources: () => invoke('sources_list'),
   sourceSaveSettings: (id, values) => invoke('source_save_settings', { id, values }),

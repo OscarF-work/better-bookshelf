@@ -750,6 +750,9 @@ body.book-drag .ghost-shelf { display: none; }
 .chip .chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .chip.add { color: var(--graphite); border-style: dashed; }
 .chip.add svg { width: 13px; height: 13px; }
+.details-cover { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin: 0 0 22px; padding-top: 18px; border-top: 1px solid var(--rule); font-size: 13.5px; }
+.details-cover h3 { margin: 0 0 3px; font: inherit; font-weight: 600; }
+.details-cover > button { flex: none; }
 .details-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .quiet-link { border: none; background: none; padding: 0; color: var(--graphite); text-decoration: underline; text-underline-offset: 2px; }
 .quiet-link:hover { color: var(--ink); border: none; }

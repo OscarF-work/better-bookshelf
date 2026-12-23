@@ -33,8 +33,11 @@ pub struct Book {
     /// Absolute path of the book file inside the library folder. For an
     /// audiobook of several tracks, the folder that holds them.
     pub path: String,
-    /// Absolute path of the extracted cover, if any.
+    /// Absolute path of the cover to show, if any: the one the reader picked,
+    /// else the one extracted from the book.
     pub cover_path: Option<String>,
+    /// Whether that cover is one the reader picked.
+    pub custom_cover: bool,
     pub file_hash: String,
     pub file_size: i64,
     pub added_at: String,
