@@ -152,6 +152,14 @@ because losing it means every phone has to uninstall the app to get the next ver
 secrets are missing, or if the key's certificate doesn't match the SHA-256 fingerprint in
 `src-tauri/android-signing-cert.sha256`. Releases up to 0.5.0 were each signed with a different throwaway key.
 
+### Website and Google sign-in
+
+`docs/index.html` and `docs/privacy.html` are the app's public home page and privacy policy, served by
+GitHub Pages from `docs/` on `main` at <https://oscarf-work.github.io/better-bookshelf/>. Google needs both
+links on the OAuth client's Branding page before the client can be set to **In production**. Keep it in
+production: while it's in **Testing**, Google ends every sign-in after 7 days and sync stops until the
+reader signs in again. Update the privacy policy when the app starts storing or sending something new.
+
 ### In-app updates
 
 Installed copies check for a new version once a day (and from **Check for updates** at the bottom of the
